@@ -8,7 +8,8 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fechaHoySantiago, sumarDias } from './telegram/fechas.js';
+import { fechaHoySantiago, sumarDias, diaSemana } from './telegram/fechas.js';
+import { cartolaSinVencer } from './cartolaAdelantada.js';
 import { normalizar } from './telegram/cuentas.js';
 import { claveMovimiento } from './cartolas.js';
 import { parsearTextoMercadoPago, huellaFila } from './capturasMercadoPago.js';
@@ -69,6 +70,126 @@ export function origenDe(m) {
 
 export function calidadDe(m) {
   return CALIDAD[origenDe(m)] ?? 0;
+}
+
+/** Suma días hábiles (lunes a viernes; un feriado cuenta como hábil, igual que el calce de traspasos). */
+export function sumarDiasHabiles(iso, dias) {
+  let cursor = String(iso).slice(0, 10);
+  let faltan = dias;
+  while (faltan > 0) {
+    cursor = sumarDias(cursor, 1);
+    const dia = diaSemana(cursor);
+    if (dia !== 0 && dia !== 6) faltan -= 1;
+  }
+  return cursor;
+}
+
+function mesesEntre(desde, hasta) {
+  const salida = [];
+  let anio = Number(String(desde).slice(0, 4));
+  let mes = Number(String(desde).slice(5, 7));
+  const fin = String(hasta).slice(0, 7);
+  while (`${anio}-${String(mes).padStart(2, '0')}` <= fin && salida.length < 24) {
+    salida.push(`${anio}-${String(mes).padStart(2, '0')}`);
+    mes += 1;
+    if (mes === 13) { mes = 1; anio += 1; }
+  }
+  return salida;
+}
+
+/** Monto de «monto total facturado» / «total a pagar» en el texto de un estado de cuenta. null si no está. */
+export function montoTotalFacturado(texto) {
+  const lineas = String(texto ?? '').split('\n');
+  const etiqueta = /monto total facturado|total facturado|monto facturado|total a pagar/;
+  for (let i = 0; i < lineas.length; i++) {
+    const n = normalizar(lineas[i]);
+    if (!etiqueta.test(n) || /minimo/.test(n)) continue;
+    const monto = montoEnLinea(lineas[i]) ?? montoEnLinea(lineas[i + 1] ?? '');
+    if (monto) return monto;
+  }
+  return null;
+}
+
+function montoEnLinea(linea) {
+  const m = String(linea).replace(/\s/g, '').match(/\$?(\d{1,3}(?:\.\d{3})+|\d{4,})/);
+  if (!m) return null;
+  const n = Number(m[1].replace(/\./g, ''));
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+export function esCargoTransferencia(m) {
+  if (m.tipo !== 'cargo' || m.duplicado_de) return false;
+  if (['transferencia_terceros', 'transferencia_propia', 'pago_tarjeta'].includes(m.tipo_movimiento)) return true;
+  return /transferencia|traspaso|\btef\b|pago de tarjeta|pago tarjeta/.test(normalizar(m.descripcion));
+}
+
+/**
+ * Calza cada cartola con la transferencia de su total. Puro: no escribe.
+ * Una transferencia solo puede ser de una cartola: si cae en dos ventanas, no se elige.
+ * La ventana es desde la facturación hasta el vencimiento más 5 días hábiles, y el mes de la
+ * transferencia tiene que ser uno de los meses de esa ventana.
+ */
+export function calzarPagosDeCartola({ cartolas, transferencias, hoy }) {
+  const preparadas = cartolas.map((c) => {
+    const fin = c.vencimiento ? sumarDiasHabiles(c.vencimiento, 5) : null;
+    return { ...c, fin, meses: c.facturacion && fin ? mesesEntre(c.facturacion, fin) : [] };
+  });
+  const enVentana = (t, c) => c.facturacion && c.fin && t.fecha >= c.facturacion && t.fecha <= c.fin && c.meses.includes(String(t.fecha).slice(0, 7));
+  const calces = [];
+  const problemas = [];
+  const usados = new Set();
+
+  for (const c of preparadas) {
+    if (!c.facturacion || !c.vencimiento || !c.total) continue;
+    const dentro = transferencias.filter((t) => enVentana(t, c) && !usados.has(t.id));
+    const deOtra = (t) => preparadas.some((otra) => otra.id !== c.id && otra.facturacion && enVentana(t, otra));
+    const exactosTodos = dentro.filter((t) => Math.round(Number(t.monto)) === Math.round(Number(c.total)));
+    const exactos = exactosTodos.filter((t) => !deOtra(t));
+    const ya = exactos.find((t) => t.tipo_movimiento === 'pago_tarjeta' && Number(t.cuenta_destino_id) === Number(c.cuenta_id));
+    if (ya && exactos.length === 1) {
+      usados.add(ya.id);
+      continue;
+    }
+    if (exactosTodos.length > 1 || (exactosTodos.length === 1 && exactos.length === 0)) {
+      problemas.push({
+        cartola: c,
+        mensaje: `Cartola ${c.periodo} de ${c.nombre} por ${dinero(c.total)}: hay ${exactosTodos.length} transferencia${exactosTodos.length === 1 ? '' : 's'} de ese monto y no queda una sola para este período. No elijo.`,
+        por_que: 'Más de un candidato, o el mismo cargo cae en la ventana de otra cartola',
+        accion: 'Preguntar cuál es el pago'
+      });
+      continue;
+    }
+    if (exactos.length === 1) {
+      usados.add(exactos[0].id);
+      calces.push({ cartola: c, transferencia: exactos[0] });
+      continue;
+    }
+    const exclusivos = dentro.filter((t) => !deOtra(t));
+    const distintos = exclusivos.filter((t) => Math.round(Number(t.monto)) !== Math.round(Number(c.total)));
+    if (distintos.length > 0) {
+      for (const t of distintos) {
+        const diferencia = Math.round(Number(t.monto) - Number(c.total));
+        problemas.push({
+          cartola: c,
+          transferencia: t,
+          mensaje: `Transferencia del ${fechaCL(t.fecha)} por ${dinero(t.monto)} no calza con el total facturado ${dinero(c.total)} de la cartola ${c.periodo}: diferencia ${dinero(diferencia)}.`,
+          por_que: 'El monto no es el total facturado (pago parcial o mayor)',
+          accion: 'No ligarla sola'
+        });
+      }
+      continue;
+    }
+    const adelantada = c.sinVencer || String(c.vencimiento) >= String(hoy);
+    if (!adelantada) {
+      problemas.push({
+        cartola: c,
+        mensaje: `Cartola ${c.periodo} de ${c.nombre}: no hay transferencia por ${dinero(c.total)} y ya venció el ${fechaCL(c.vencimiento)}.`,
+        por_que: 'La cartola venció y no apareció el pago por el total',
+        accion: 'Revisar el pago en la cuenta de origen'
+      });
+    }
+  }
+  return { calces, problemas };
 }
 
 /** Diferencia entre dos saldos informados y los movimientos de por medio. El primero es el ancla. */
@@ -191,6 +312,8 @@ function resumir(problemas, modo) {
   const partes = [];
   if (duplicados) partes.push(`${duplicados} duplicado${duplicados === 1 ? '' : 's'} ligado${duplicados === 1 ? '' : 's'}`);
   if (traspasos) partes.push(`${traspasos} traspaso${traspasos === 1 ? '' : 's'} calzado${traspasos === 1 ? '' : 's'}`);
+  const pagosCartola = aplicados.filter((p) => p.tipo === 'pago_cartola').length;
+  if (pagosCartola) partes.push(`${pagosCartola} pago${pagosCartola === 1 ? '' : 's'} de cartola ligado${pagosCartola === 1 ? '' : 's'}`);
   if (saldos.length) {
     const cuenta = saldos[0].cuenta || 'una cuenta';
     partes.push(`${saldos.length} diferencia${saldos.length === 1 ? '' : 's'} de saldo${saldos.length === 1 ? ` en ${cuenta}` : ''}`);
@@ -239,6 +362,7 @@ export async function ejecutar(id, opciones) {
     await leerArchivos({ id, problemas, movimientos, nombreCuenta, desde, hasta, modo, cambios });
     await duplicadosCruzados({ problemas, movimientos, nombreCuenta, desde, hasta, modo, cambios });
     await traspasosDelRango({ id, problemas, movimientos, nombreCuenta, desde, hasta, modo, cambios });
+    await pagosDeCartola({ problemas, nombreCuenta, desde, hasta, modo, cambios, hoy: fechaHoySantiago() });
     await cuotasYAbonos({ problemas, nombreCuenta, desde, hasta, modo, cambios });
     await saldos({ problemas, nombreCuenta, desde, hasta });
     await integridad({ problemas, movimientos, nombreCuenta, desde, hasta });
@@ -567,6 +691,120 @@ async function idsAhorro() {
   return new Set(filas.map((f) => Number(f.id)));
 }
 
+const CLAVE_PAGO_TARJETA = 'pago_tarjeta_total';
+
+async function pagosDeCartola({ problemas, nombreCuenta, desde, hasta, modo, cambios, hoy }) {
+  const query = await consulta();
+  const [prefs] = await query('SELECT valor FROM preferencias WHERE clave = ?', [CLAVE_PAGO_TARJETA]);
+  let reglas = [];
+  try { reglas = JSON.parse(prefs[0]?.valor || '[]'); } catch { reglas = []; }
+  if (!Array.isArray(reglas) || reglas.length === 0) return;
+
+  const [cuentas] = await query('SELECT id, nombre, nombre_mostrar, tipo, banco, ultimos4, ultimos4_cuenta FROM cuentas WHERE activa = 1');
+  const [archivos] = await query('SELECT id, cuenta_id, ruta_archivo, periodo_desde, periodo_hasta FROM archivos_importados WHERE ruta_archivo IS NOT NULL');
+  const [cargos] = await query(
+    `SELECT id, cuenta_id, fecha, descripcion, monto, tipo, tipo_movimiento, cuenta_destino_id, duplicado_de
+     FROM movimientos WHERE tipo = 'cargo' AND duplicado_de IS NULL`
+  );
+
+  for (const regla of reglas) {
+    const digitos = String(regla.ultimos4 ?? '');
+    const textoCuenta = normalizar(regla.cuenta ?? '');
+    if (!/^\d{4}$/.test(digitos) || !textoCuenta) continue;
+    const tarjetas = cuentas.filter((c) => String(c.tipo).startsWith('tarjeta') && (c.ultimos4 === digitos || c.ultimos4_cuenta === digitos));
+    const origenes = cuentas.filter((c) => !String(c.tipo).startsWith('tarjeta') && [c.nombre, c.nombre_mostrar, c.banco].some((n) => normalizar(n).includes(textoCuenta)));
+    if (tarjetas.length !== 1 || origenes.length !== 1) {
+      problemas.push(problemaBase({
+        tipo: 'pago_cartola',
+        mensaje: `La preferencia de pago de la tarjeta ${digitos} desde «${regla.cuenta}» no apunta a una sola tarjeta y una sola cuenta.`,
+        que_no_cuadra: 'La preferencia es ambigua',
+        por_que: `${tarjetas.length} tarjeta(s) y ${origenes.length} cuenta(s)`,
+        accion_sugerida: 'Dejar una sola tarjeta y una sola cuenta que calcen'
+      }));
+      continue;
+    }
+    const tarjeta = tarjetas[0];
+    const origen = origenes[0];
+    const transferencias = cargos.filter((m) => Number(m.cuenta_id) === Number(origen.id)).map((m) => ({
+      ...m, id: Number(m.id), fecha: String(m.fecha).slice(0, 10), monto: Number(m.monto), cuenta_destino_id: m.cuenta_destino_id == null ? null : Number(m.cuenta_destino_id)
+    })).filter(esCargoTransferencia);
+
+    const cartolas = [];
+    for (const archivo of archivos.filter((a) => Number(a.cuenta_id) === Number(tarjeta.id))) {
+      if (archivo.periodo_hasta && desde && String(archivo.periodo_hasta).slice(0, 10) < desde) continue;
+      if (archivo.periodo_desde && hasta && String(archivo.periodo_desde).slice(0, 10) > hasta) continue;
+      const leido = await leerBuffer(archivo.ruta_archivo);
+      if (!leido.ok) continue;
+      let texto = '';
+      try {
+        const ext = path.extname(String(archivo.ruta_archivo)).toLowerCase();
+        if (ext === '.pdf') {
+          const { extraerTextoPDF } = await import('./cartolas.js');
+          texto = await extraerTextoPDF(leido.buffer);
+        } else if (['.jpg', '.jpeg', '.png'].includes(ext)) {
+          const { leerTextoDeImagen } = await import('./ocr.js');
+          texto = await leerTextoDeImagen(leido.buffer);
+        }
+      } catch (error) {
+        const d = describirError(error, 'leer', path.basename(String(archivo.ruta_archivo)));
+        problemas.push(problemaBase({
+          tipo: 'pago_cartola', origen: 'cartola', archivo: archivo.ruta_archivo, cuenta: nombreCuenta.get(Number(tarjeta.id)), cuenta_id: Number(tarjeta.id),
+          mensaje: `No pude leer el total facturado de ${path.basename(String(archivo.ruta_archivo))}: ${d.causa}`,
+          que_no_cuadra: 'La cartola no se pudo leer', por_que: d.causa, accion_sugerida: 'Revisar el archivo'
+        }));
+        continue;
+      }
+      const { facturacion, vencimiento } = (await import('./cartolas.js')).fechasDeFacturacion(texto);
+      const total = montoTotalFacturado(texto);
+      const nombre = nombreCuenta.get(Number(tarjeta.id)) ?? `tarjeta ${digitos}`;
+      if (!facturacion || !vencimiento || !total) {
+        problemas.push(problemaBase({
+          tipo: 'pago_cartola', origen: 'cartola', archivo: archivo.ruta_archivo, cuenta: nombre, cuenta_id: Number(tarjeta.id),
+          fecha: facturacion || vencimiento, monto: total,
+          mensaje: `Cartola de ${nombre}: falta ${!total ? 'el monto total facturado' : 'la facturación o el vencimiento'}.`,
+          que_no_cuadra: 'No alcancé a leer los datos del pago', por_que: 'El estado de cuenta no trae esas líneas', accion_sugerida: 'Revisar la cartola'
+        }));
+        continue;
+      }
+      const adelantada = cartolaSinVencer({ esEstadoTarjeta: true, vencimiento, facturacion, movimientos: [] }, hoy);
+      cartolas.push({
+        id: Number(archivo.id), cuenta_id: Number(tarjeta.id), nombre, archivo: archivo.ruta_archivo,
+        facturacion, vencimiento, total, periodo: facturacion.slice(0, 7), sinVencer: adelantada.sinVencer || vencimiento >= hoy
+      });
+    }
+
+    const resultado = calzarPagosDeCartola({ cartolas, transferencias, hoy });
+    for (const p of resultado.problemas) {
+      problemas.push(problemaBase({
+        tipo: 'pago_cartola', origen: 'cartola', archivo: p.cartola.archivo, cuenta: p.cartola.nombre, cuenta_id: p.cartola.cuenta_id,
+        fecha: p.transferencia?.fecha || p.cartola.vencimiento, monto: p.transferencia?.monto ?? p.cartola.total,
+        mensaje: p.mensaje, que_no_cuadra: p.por_que, por_que: p.por_que, accion_sugerida: p.accion
+      }));
+    }
+    for (const calce of resultado.calces) {
+      const t = calce.transferencia;
+      const aplicado = modo === 'aplicar';
+      problemas.push(problemaBase({
+        tipo: 'pago_cartola', origen: 'cartola', archivo: calce.cartola.archivo, cuenta: nombreCuenta.get(Number(origen.id)) ?? origen.nombre,
+        cuenta_id: Number(origen.id), fecha: t.fecha, monto: t.monto, movimiento_id: t.id,
+        mensaje: `Pago de la cartola ${calce.cartola.periodo} de ${calce.cartola.nombre}: transferencia del ${fechaCL(t.fecha)} por ${dinero(t.monto)} ${aplicado ? 'marcada como pago de esa cartola' : 'se marcaría como pago de esa cartola'}.`,
+        que_no_cuadra: 'El total facturado tiene una transferencia del mismo monto en la cuenta de origen',
+        por_que: 'Único candidato entre la facturación y el vencimiento más 5 días hábiles, en el período de esta cartola',
+        accion_sugerida: 'Marcarlo como pago de tarjeta para que no cuente como gasto',
+        estado: aplicado ? 'aplicado' : 'pendiente'
+      }));
+      if (!aplicado) continue;
+      await query('UPDATE movimientos SET tipo_movimiento = ?, cuenta_destino_id = ? WHERE id = ?', ['pago_tarjeta', tarjeta.id, t.id]);
+      cambios.push({
+        tipo: 'pago_tarjeta', movimiento_id: t.id,
+        antes: { tipo_movimiento: t.tipo_movimiento, cuenta_destino_id: t.cuenta_destino_id },
+        despues: { tipo_movimiento: 'pago_tarjeta', cuenta_destino_id: Number(tarjeta.id) }
+      });
+      await anotarHistorial('pago_cartola', t.id, { tipo_movimiento: t.tipo_movimiento, cuenta_destino_id: t.cuenta_destino_id }, { tipo_movimiento: 'pago_tarjeta', cuenta_destino_id: Number(tarjeta.id) });
+    }
+  }
+}
+
 async function cuotasYAbonos({ problemas, nombreCuenta, desde, hasta, modo, cambios }) {
   const query = await consulta();
   const [compras] = await query('SELECT id, alias, acreedor, total_cuotas, cuotas_pagadas, terminada FROM compras_cuotas');
@@ -849,6 +1087,9 @@ export async function deshacerSincronizacion(id) {
       );
     } else if (c.tipo === 'ahorro_nuevo') await query(`DELETE FROM movimientos_ahorro WHERE id = ? AND nota = 'traspaso'`, [c.ahorro_id]);
     else if (c.tipo === 'espera') await query(`UPDATE movimientos_en_espera SET estado = 'descartado', motivo = 'Sincronización deshecha' WHERE id = ? AND estado = 'pendiente'`, [c.espera_id]);
+    else if (c.tipo === 'pago_tarjeta') {
+      await query('UPDATE movimientos SET tipo_movimiento = ?, cuenta_destino_id = ? WHERE id = ?', [c.antes.tipo_movimiento, c.antes.cuenta_destino_id, c.movimiento_id]);
+    }
   }
   await query(`UPDATE sincronizaciones SET estado = 'deshecha' WHERE id = ?`, [id]);
   return obtenerSincronizacion(id);

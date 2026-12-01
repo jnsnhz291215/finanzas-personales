@@ -124,6 +124,13 @@ async function sembrar(q, motor) {
   for (const alias of ALIAS_INICIALES) {
     await q(`${ignore} INTO alias_ahorro (tipo, texto, activo) VALUES (?, ?, 1)`, [alias.tipo, alias.texto]);
   }
+  const { filas: pago } = await q(`SELECT clave FROM preferencias WHERE clave = 'pago_tarjeta_total'`);
+  if (pago.length === 0) {
+    await q(
+      `INSERT INTO preferencias (clave, valor) VALUES ('pago_tarjeta_total', ?)`,
+      [JSON.stringify([{ ultimos4: '8263', cuenta: 'Falabella' }])]
+    );
+  }
 }
 
 /** La llama el arranque de cada motor. Idempotente. */

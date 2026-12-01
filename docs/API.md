@@ -547,7 +547,7 @@ Con cada cartola, captura, carga o movimiento se buscan pares del mismo monto, u
 
 Vuelve a leer las cartolas, las capturas de Mercado Pago y los respaldos guardados, los compara con lo registrado y explica lo que no cuadra. No borra movimientos.
 
-`revisar` (el modo por defecto) no cambia datos financieros: solo deja el informe. `aplicar` primero crea un respaldo como el del borrado total y después solo hace cambios reversibles: marca como duplicado el origen de menor calidad (cartola por encima de captura o texto), liga traspasos de alta confianza, recalcula contadores de cuotas que no superan el total y liga un abono con su única transferencia. Lo demás queda en espera para `/pendientes`. Cada cambio queda en `historial_cambios`.
+`revisar` (el modo por defecto) no cambia datos financieros: solo deja el informe. `aplicar` primero crea un respaldo como el del borrado total y después solo hace cambios reversibles: marca como duplicado el origen de menor calidad (cartola por encima de captura o texto), liga traspasos de alta confianza, recalcula contadores de cuotas que no superan el total, liga un abono con su única transferencia y, si la preferencia `pago_tarjeta_total` lo dice, marca la transferencia del total facturado como pago de esa tarjeta (no cuenta como gasto: las compras ya están en la cartola). La semilla es la tarjeta `8263` pagada desde la cuenta Falabella. Lo demás queda en espera para `/pendientes`. Cada cambio queda en `historial_cambios`.
 
 Una sola sincronización a la vez (`409` si ya hay otra). Corre en segundo plano.
 
