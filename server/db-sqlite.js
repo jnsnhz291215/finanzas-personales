@@ -345,7 +345,7 @@ function migrarCuentaCredito(database) {
     }
   }
   const columnas = database.prepare('PRAGMA table_info(cuentas)').all().map((c) => c.name);
-  for (const [nombre, def] of [['cupo_utilizado', 'REAL'], ['cupo_disponible', 'REAL'], ['monto_facturado', 'REAL'], ['fecha_facturacion', 'TEXT'], ['fecha_vencimiento', 'TEXT']]) {
+  for (const [nombre, def] of [['cupo_utilizado', 'REAL'], ['cupo_disponible', 'REAL'], ['monto_facturado', 'REAL'], ['monto_minimo', 'REAL'], ['fecha_facturacion', 'TEXT'], ['fecha_vencimiento', 'TEXT']]) {
     if (!columnas.includes(nombre)) database.exec(`ALTER TABLE cuentas ADD COLUMN ${nombre} ${def}`);
   }
 }
@@ -353,7 +353,7 @@ function migrarCuentaCredito(database) {
 /** Lo que trae la cartola sobre la cuenta de la tarjeta (cupo y titular), en archivos_importados (SQLite) */
 function migrarDatosDeCuentaEnCartolas(database) {
   const columnas = database.prepare('PRAGMA table_info(archivos_importados)').all().map((c) => c.name);
-  for (const [nombre, def] of [['cupo_total', 'REAL'], ['cupo_utilizado', 'REAL'], ['cupo_disponible', 'REAL'], ['titular', 'TEXT']]) {
+  for (const [nombre, def] of [['cupo_total', 'REAL'], ['cupo_utilizado', 'REAL'], ['cupo_disponible', 'REAL'], ['titular', 'TEXT'], ['minimo_pagar', 'REAL'], ['datos_version', 'INTEGER']]) {
     if (!columnas.includes(nombre)) database.exec(`ALTER TABLE archivos_importados ADD COLUMN ${nombre} ${def}`);
   }
 }

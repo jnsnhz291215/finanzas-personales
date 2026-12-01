@@ -533,9 +533,9 @@ if (MOTOR_ELEGIDO === 'mariadb') {
     }
     const [filas] = await connection.query(
       `SELECT COLUMN_NAME AS columna FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'cuentas'
-         AND COLUMN_NAME IN ('cupo_utilizado', 'cupo_disponible', 'monto_facturado', 'fecha_facturacion', 'fecha_vencimiento')`
+         AND COLUMN_NAME IN ('cupo_utilizado', 'cupo_disponible', 'monto_facturado', 'monto_minimo', 'fecha_facturacion', 'fecha_vencimiento')`
     );
-    const columnas = [['cupo_utilizado', 'DECIMAL(15,2)'], ['cupo_disponible', 'DECIMAL(15,2)'], ['monto_facturado', 'DECIMAL(15,2)'], ['fecha_facturacion', 'DATE'], ['fecha_vencimiento', 'DATE']];
+    const columnas = [['cupo_utilizado', 'DECIMAL(15,2)'], ['cupo_disponible', 'DECIMAL(15,2)'], ['monto_facturado', 'DECIMAL(15,2)'], ['monto_minimo', 'DECIMAL(15,2)'], ['fecha_facturacion', 'DATE'], ['fecha_vencimiento', 'DATE']];
     for (const [nombre, def] of columnas) {
       if (!filas.some(f => f.columna === nombre)) await connection.query(`ALTER TABLE cuentas ADD COLUMN ${nombre} ${def} NULL`);
     }
@@ -545,9 +545,9 @@ if (MOTOR_ELEGIDO === 'mariadb') {
   async function migrarDatosDeCuentaEnCartolas(connection) {
     const [filas] = await connection.query(
       `SELECT COLUMN_NAME AS columna FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'archivos_importados'
-         AND COLUMN_NAME IN ('cupo_total', 'cupo_utilizado', 'cupo_disponible', 'titular')`
+         AND COLUMN_NAME IN ('cupo_total', 'cupo_utilizado', 'cupo_disponible', 'titular', 'minimo_pagar', 'datos_version')`
     );
-    for (const [nombre, def] of [['cupo_total', 'DECIMAL(15,2)'], ['cupo_utilizado', 'DECIMAL(15,2)'], ['cupo_disponible', 'DECIMAL(15,2)'], ['titular', 'VARCHAR(150)']]) {
+    for (const [nombre, def] of [['cupo_total', 'DECIMAL(15,2)'], ['cupo_utilizado', 'DECIMAL(15,2)'], ['cupo_disponible', 'DECIMAL(15,2)'], ['titular', 'VARCHAR(150)'], ['minimo_pagar', 'DECIMAL(15,2)'], ['datos_version', 'SMALLINT']]) {
       if (!filas.some(f => f.columna === nombre)) await connection.query(`ALTER TABLE archivos_importados ADD COLUMN ${nombre} ${def} NULL`);
     }
   }

@@ -363,14 +363,14 @@ export async function registrarImportacion({ archivo, hash, cuentaId, movimiento
   const [registro] = await query(
     `INSERT INTO archivos_importados
        (nombre_archivo, hash_archivo, cuenta_id, cantidad_movimientos, ruta_archivo, periodo_desde, periodo_hasta, cargos_leidos, marcados_mios, ignorados, vencimiento, facturacion,
-        cupo_total, cupo_utilizado, cupo_disponible, total_facturado, titular)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        cupo_total, cupo_utilizado, cupo_disponible, total_facturado, titular, minimo_pagar, datos_version)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       path.basename(archivo), hash, cuentaId, registrados.length, archivo,
       periodo.desde, periodo.hasta, resumen?.cargosLeidos ?? null, resumen?.marcadosMios ?? null, resumen?.ignorados ?? null,
       /^\d{4}-\d{2}-\d{2}$/.test(String(vencimiento ?? '')) ? vencimiento : null, /^\d{4}-\d{2}-\d{2}$/.test(String(facturacion ?? '')) ? facturacion : null,
       datosCuenta?.cupoTotal ?? null, datosCuenta?.cupoUtilizado ?? null, datosCuenta?.cupoDisponible ?? null, datosCuenta?.montoFacturado ?? null,
-      datosCuenta?.titular ? String(datosCuenta.titular).slice(0, 150) : null
+      datosCuenta?.titular ? String(datosCuenta.titular).slice(0, 150) : null, datosCuenta?.montoMinimo ?? null, VERSION_LECTURA_DE_CUENTA
     ]
   );
 
@@ -525,55 +525,118 @@ export function fechasDeFacturacion(texto, anioActual = new Date().getFullYear()
   let facturacion = null;
   lineas.forEach((linea, i) => {
     if (!vencimiento && /vencimiento|vence\b|pagar\s+hasta|fecha\s+de\s+pago/i.test(linea)) vencimiento = fechaDe(i);
-    if (!facturacion && /facturaci[oó]n|fecha\s+de\s+cierre|fecha\s+de\s+emisi[oó]n|facturado\s+al/i.test(linea)) facturacion = fechaDe(i);
+    if (!facturacion && /fecha\s+estado\s+de\s+cuenta|facturaci[oó]n|fecha\s+de\s+cierre|fecha\s+de\s+emisi[oó]n|facturado\s+al/i.test(linea)) facturacion = fechaDe(i);
   });
   return { vencimiento, facturacion };
 }
 
 /**
- * Los datos de la cuenta de crédito que trae un estado de cuenta de tarjeta: { titular, cupoTotal, cupoUtilizado, cupoDisponible, montoFacturado } (null lo que
- * no encuentra). Cada dato se busca por su nombre (cupo total, cupo utilizado, cupo disponible, monto total facturado) con el valor en la misma línea o en la
- * siguiente; si la línea es un encabezado con varios nombres seguidos, los valores van en el mismo orden en la línea de abajo. Nunca devuelve un número de cuenta.
+ * Los datos de la cuenta de crédito que trae un estado de cuenta de tarjeta, con el formato de Banco de Chile (el texto del PDF; sirve igual con pdftotext -layout):
+ *   NOMBRE DEL TITULAR / FECHA ESTADO DE CUENTA / la fila «CUPO TOTAL $ total $ utilizado $ disponible» (no «CUPO TOTAL AVANCE EN EFECTIVO») /
+ *   PERÍODO FACTURADO desde hasta / PAGAR HASTA fecha / «MONTO TOTAL FACTURADO A PAGAR» (el valor está en la misma línea o en la siguiente) / «MONTO MÍNIMO A PAGAR».
+ * Devuelve { titular, cupoTotal, cupoUtilizado, cupoDisponible, montoFacturado, montoMinimo, fechaEstadoCuenta, periodoDesde, periodoHasta, vencimiento } (null lo que no encuentra).
+ *  - El monto facturado es SIEMPRE el de «MONTO TOTAL FACTURADO A PAGAR». Nunca el de «MONTO FACTURADO A PAGAR (PERÍODO ANTERIOR)», ni el pagado, ni sumas parciales: si
+ *    no se puede leer queda null (no se inventa un monto).
+ *  - Si el estado no tiene esas etiquetas, se prueban las de otros formatos (cupo utilizado, cupo disponible, total a pagar), siempre con un monto que lleve «$».
+ * Nunca devuelve un número de cuenta ni de tarjeta.
  */
-export function datosDeCuentaCredito(texto) {
+/** La versión del lector de los datos de la cuenta: las cartolas ya leídas con una anterior se vuelven a leer en «Corregir datos de cartolas» */
+export const VERSION_LECTURA_DE_CUENTA = 2;
+
+export function datosDeCuentaCredito(texto, anioActual = new Date().getFullYear()) {
   const lineas = String(texto ?? '').split('\n');
-  const norm = (t) => String(t ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-  const montos = (linea) => [...String(linea ?? '').replace(/\s+(?=\d)/g, ' ').matchAll(/\$?\s*(\d{1,3}(?:\.\d{3})+|\d{4,})(?![\d/-])/g)]
-    .map(m => Number(m[1].replace(/\./g, ''))).filter(n => Number.isFinite(n) && n > 0);
-  const ETIQUETAS = {
-    cupoTotal: /cupo\s+total|limite\s+de\s+credito|cupo\s+aprobado/,
-    cupoUtilizado: /cupo\s+utilizado|cupo\s+usado/,
-    cupoDisponible: /cupo\s+disponible/,
-    montoFacturado: /monto\s+(?:total\s+)?facturado|total\s+facturado|total\s+a\s+pagar/
+  const norm = (t) => String(t ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  // Los montos van con «$» (con o sin espacio, y pueden venir pegados: «$ 2.295.717$ 724.283»); una fecha no es un monto
+  const montosDe = (linea, desde = 0) => [...String(linea ?? '').slice(desde).matchAll(/\$\s*(-?\d{1,3}(?:\.\d{3})*)(?!\d)/g)].map(m => Number(m[1].replace(/\./g, ''))).filter(Number.isFinite);
+  const fechasDe = (linea) => [...String(linea ?? '').matchAll(/(?<!\d)(\d{1,2})[/-](\d{1,2})[/-](20\d{2}|\d{2}(?!\d))/g)]
+    .map(m => `${m[3].length === 2 ? `20${m[3]}` : m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`).filter(f => fechaPlausible(f, anioActual));
+  const resultado = {
+    titular: null, cupoTotal: null, cupoUtilizado: null, cupoDisponible: null, montoFacturado: null, montoMinimo: null,
+    fechaEstadoCuenta: null, periodoDesde: null, periodoHasta: null, vencimiento: null
   };
-  const resultado = { titular: null, cupoTotal: null, cupoUtilizado: null, cupoDisponible: null, montoFacturado: null };
-  for (let i = 0; i < lineas.length; i++) {
-    const n = norm(lineas[i]);
-    if (/minimo/.test(n)) continue;
-    const presentes = Object.entries(ETIQUETAS)
-      .map(([clave, re]) => ({ clave, indice: n.search(re) }))
-      .filter(e => e.indice >= 0)
-      .sort((a, b) => a.indice - b.indice);
-    if (presentes.length === 0) continue;
-    const enLinea = montos(lineas[i]);
-    const abajo = montos(lineas[i + 1]);
-    const valores = enLinea.length >= presentes.length ? enLinea : abajo;
-    presentes.forEach((e, k) => {
-      if (resultado[e.clave] === null && valores[k] !== undefined && (presentes.length > 1 || valores.length > 0)) resultado[e.clave] = valores[k];
-    });
+
+  // El valor de una etiqueta: el primer monto después de ella en la misma línea o, si no hay, en la línea siguiente
+  const valorDe = (i, indiceEtiqueta, { permitirCero = false } = {}) => {
+    for (const [linea, desde] of [[lineas[i], indiceEtiqueta], [lineas[i + 1], 0]]) {
+      const v = montosDe(linea, desde).find(n => (permitirCero ? n >= 0 : n > 0));
+      if (v !== undefined) return v;
+    }
+    return null;
+  };
+  const buscar = (re, { excluir = null } = {}) => {
+    for (let i = 0; i < lineas.length; i++) {
+      const n = norm(lineas[i]);
+      const m = re.exec(n);
+      if (!m || (excluir && excluir.test(n))) continue;
+      return { i, fin: m.index + m[0].length };
+    }
+    return null;
+  };
+
+  // Fechas
+  const estado = buscar(/fecha\s*estado\s*de\s*cuenta/);
+  if (estado) resultado.fechaEstadoCuenta = fechasDe(lineas[estado.i])[0] ?? fechasDe(lineas[estado.i + 1])[0] ?? null;
+  const periodo = buscar(/per[ií]odo\s*facturado/);
+  if (periodo) {
+    const f = fechasDe(lineas[periodo.i]).length >= 2 ? fechasDe(lineas[periodo.i]) : fechasDe(lineas[periodo.i + 1]);
+    if (f.length >= 2) [resultado.periodoDesde, resultado.periodoHasta] = f;
   }
-  // El titular: «Titular: NOMBRE APELLIDO», «Nombre: ...» o «Sr(a). ...», solo letras
+  const hasta = buscar(/pagar\s*hasta/);
+  if (hasta) resultado.vencimiento = fechasDe(lineas[hasta.i])[0] ?? fechasDe(lineas[hasta.i + 1])[0] ?? null;
+
+  // El cupo: la fila que empieza con «CUPO TOTAL» (no «CUPO TOTAL AVANCE») trae total, utilizado y disponible, en ese orden
+  for (let i = 0; i < lineas.length && resultado.cupoTotal === null; i++) {
+    if (!/^\s*cupo\s*total(?!\s*avance)/.test(norm(lineas[i]))) continue;
+    let montos = montosDe(lineas[i]);
+    if (montos.length < 3) montos = montosDe(lineas[i + 1]);
+    if (montos.length >= 3) [resultado.cupoTotal, resultado.cupoUtilizado, resultado.cupoDisponible] = montos;
+  }
+  // Otros formatos: cada cupo con su propia etiqueta
+  if (resultado.cupoTotal === null) {
+    const etiquetas = { cupoTotal: /cupo\s*total(?!\s*avance)|limite\s*de\s*credito|cupo\s*aprobado/, cupoUtilizado: /cupo\s*utilizado|cupo\s*usado/, cupoDisponible: /cupo\s*disponible/ };
+    for (const [clave, re] of Object.entries(etiquetas)) {
+      const b = buscar(re);
+      if (b) resultado[clave] = valorDe(b.i, b.fin, { permitirCero: clave !== 'cupoTotal' });
+    }
+  }
+
+  // El monto facturado: «MONTO TOTAL FACTURADO A PAGAR». Las líneas del período anterior y el mínimo no cuentan.
+  const total = buscar(/monto\s*total\s*facturado\s*a\s*pagar/, { excluir: /anterior/ })
+    ?? buscar(/total\s*facturado|total\s*a\s*pagar/, { excluir: /anterior|minimo|pagado/ });
+  if (total) resultado.montoFacturado = valorDe(total.i, total.fin);
+  const minimo = buscar(/monto\s*minimo\s*a\s*pagar|pago\s*minimo/);
+  if (minimo) resultado.montoMinimo = valorDe(minimo.i, minimo.fin);
+
+  // El titular: «NOMBRE DEL TITULAR  VALESKA ...» (u otras formas), solo letras
+  const NOMBRE = /^\s*(?:nombre\s+del\s+titular\s*:?\s*|(?:titular(?:\s+de\s+la\s+tarjeta)?|nombre|se[ñn]or(?:\(a\)|a)?|sr\.?\(?a?\)?\.?)\s*:?\s+)([A-Za-zÁÉÍÓÚÜÑáéíóúüñ' ]{5,80})\s*$/i;
   for (const linea of lineas) {
-    const m = /^\s*(?:titular(?:\s+de\s+la\s+tarjeta)?|nombre(?:\s+del\s+titular)?|se[ñn]or(?:\(a\)|a)?|sr\.?\(?a?\)?\.?)\s*:?\s+([A-Za-zÁÉÍÓÚÜÑáéíóúüñ' ]{5,80})\s*$/i.exec(linea);
+    const m = NOMBRE.exec(linea);
     if (!m) continue;
     const nombre = m[1].replace(/\s+/g, ' ').trim();
-    if (nombre.split(' ').length >= 2 && !/banco|tarjeta|cuenta|cartola|estado|credito/i.test(norm(nombre))) {
+    if (nombre.split(' ').length >= 2 && !/banco|tarjeta|cuenta|cartola|estado|credito|titular/i.test(norm(nombre))) {
       resultado.titular = nombre;
       break;
     }
   }
   return resultado;
 }
+
+/**
+ * Lo que se lee del texto de un estado de cuenta de tarjeta: { vencimiento, facturacion, datosCuenta }. La fecha de facturación es la de «FECHA ESTADO DE CUENTA» y el
+ * vencimiento la de «PAGAR HASTA» cuando el estado las trae; si no, las de fechasDeFacturacion (otros formatos).
+ */
+export function datosDeEstado(texto) {
+  const fechas = fechasDeFacturacion(texto);
+  const datosCuenta = datosDeCuentaCredito(texto);
+  return {
+    vencimiento: datosCuenta.vencimiento ?? fechas.vencimiento,
+    facturacion: datosCuenta.fechaEstadoCuenta ?? fechas.facturacion,
+    datosCuenta
+  };
+}
+
+/** El monto de «MONTO TOTAL FACTURADO A PAGAR» de un estado de cuenta (null si no se puede leer: no se inventa) */
+export const montoTotalFacturadoDeEstado = (texto) => datosDeCuentaCredito(texto).montoFacturado;
 
 /** ¿El texto es el de un estado de cuenta de tarjeta de crédito? Filas con cuota NN/TT y tasa, o sus encabezados típicos */
 export function esTextoDeEstadoTarjeta(texto, filasTarjeta = 0) {
@@ -731,13 +794,13 @@ export async function analizarPDF(buffer, { interpretarConIA = null } = {}) {
   const reglas = movimientosDesdeTextoPDF(texto);
   // En un estado de cuenta de tarjeta las líneas sin tipo son encabezados con fechas (el período), no movimientos
   if (reglas.movimientos.length >= MIN_MOVIMIENTOS_REGLAS && (reglas.sinTipo === 0 || reglas.filasTarjeta > 0)) {
-    return { movimientos: reglas.movimientos, origen: 'reglas', legible: true, banco, ultimos4, esEstadoTarjeta: reglas.esEstadoTarjeta, ...fechasDeFacturacion(texto), datosCuenta: datosDeCuentaCredito(texto) };
+    return { movimientos: reglas.movimientos, origen: 'reglas', legible: true, banco, ultimos4, esEstadoTarjeta: reglas.esEstadoTarjeta, ...datosDeEstado(texto) };
   }
 
   if (interpretarConIA) {
     const lista = await interpretarConIA(enmascararTextoCartola(texto));
     const { movimientos } = validarMovimientosIA(lista, texto);
-    if (movimientos.length > 0) return { movimientos, origen: 'ia', legible: true, banco, ultimos4, ...fechasDeFacturacion(texto), datosCuenta: datosDeCuentaCredito(texto) };
+    if (movimientos.length > 0) return { movimientos, origen: 'ia', legible: true, banco, ultimos4, ...datosDeEstado(texto) };
   }
 
   return { movimientos: [], origen: null, legible: true, banco, ultimos4, esEstadoTarjeta: reglas.esEstadoTarjeta };
@@ -747,7 +810,7 @@ export async function analizarPDF(buffer, { interpretarConIA = null } = {}) {
 export function analizarTexto(texto) {
   const banco = buscarBanco(normalizar(texto))?.nombre ?? null;
   const reglas = movimientosDesdeTextoPDF(texto);
-  return { movimientos: reglas.movimientos, banco, ultimos4: buscarUltimos4(texto), sinTipo: reglas.sinTipo, esEstadoTarjeta: reglas.esEstadoTarjeta, ...fechasDeFacturacion(texto), datosCuenta: datosDeCuentaCredito(texto) };
+  return { movimientos: reglas.movimientos, banco, ultimos4: buscarUltimos4(texto), sinTipo: reglas.sinTipo, esEstadoTarjeta: reglas.esEstadoTarjeta, ...datosDeEstado(texto) };
 }
 
 // ---------------------------------------------------------------------------

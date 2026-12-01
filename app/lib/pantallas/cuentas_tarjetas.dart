@@ -127,6 +127,7 @@ List<String> _lineasDeCredito(CreditoInfo? c) {
     ].join(' · '),
     [
       if (c.montoFacturado != null) 'Facturado ${clp(c.montoFacturado!)}',
+      if (c.montoMinimo != null) 'mínimo ${clp(c.montoMinimo!)}',
       if (c.fechaFacturacion != null) 'facturación ${fechaCL(c.fechaFacturacion!)}',
       if (c.fechaVencimiento != null) 'vence ${fechaCL(c.fechaVencimiento!)}',
     ].join(' · '),

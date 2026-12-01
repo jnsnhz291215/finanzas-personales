@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fechaHoySantiago, sumarDias, diaSemana } from './telegram/fechas.js';
 import { cartolaSinVencer, nombreDeMes } from './cartolaAdelantada.js';
 import { normalizar } from './telegram/cuentas.js';
-import { claveMovimiento } from './cartolas.js';
+import { claveMovimiento, datosDeEstado, montoTotalFacturadoDeEstado } from './cartolas.js';
 import { parsearTextoMercadoPago, huellaFila } from './capturasMercadoPago.js';
 import { detectarTraspasos } from './traspasos.js';
 import { describirError } from './telegram/errores.js';
@@ -101,24 +101,9 @@ function mesesEntre(desde, hasta) {
   return salida;
 }
 
-/** Monto de «monto total facturado» / «total a pagar» en el texto de un estado de cuenta. null si no está. */
+/** Monto de «MONTO TOTAL FACTURADO A PAGAR» en el texto de un estado de cuenta (nunca el del período anterior ni sumas parciales). null si no se puede leer. */
 export function montoTotalFacturado(texto) {
-  const lineas = String(texto ?? '').split('\n');
-  const etiqueta = /monto total facturado|total facturado|monto facturado|total a pagar/;
-  for (let i = 0; i < lineas.length; i++) {
-    const n = normalizar(lineas[i]);
-    if (!etiqueta.test(n) || /minimo/.test(n)) continue;
-    const monto = montoEnLinea(lineas[i]) ?? montoEnLinea(lineas[i + 1] ?? '');
-    if (monto) return monto;
-  }
-  return null;
-}
-
-function montoEnLinea(linea) {
-  const m = String(linea).replace(/\s/g, '').match(/\$?(\d{1,3}(?:\.\d{3})+|\d{4,})/);
-  if (!m) return null;
-  const n = Number(m[1].replace(/\./g, ''));
-  return Number.isFinite(n) && n > 0 ? n : null;
+  return montoTotalFacturadoDeEstado(texto);
 }
 
 export function esCargoTransferencia(m) {
@@ -841,7 +826,7 @@ async function pagosDeCartola({ id, problemas, nombreCuenta, desde, hasta, modo,
         }));
         continue;
       }
-      const { facturacion, vencimiento } = (await import('./cartolas.js')).fechasDeFacturacion(texto);
+      const { facturacion, vencimiento } = datosDeEstado(texto);
       const total = montoTotalFacturado(texto);
       const nombre = nombreCuenta.get(Number(tarjeta.id)) ?? `tarjeta ${digitos}`;
       if (!facturacion || !vencimiento || !total) {
@@ -1460,7 +1445,7 @@ async function correccionesDeCartolas({ problemas, modo, cambios }) {
   const aplicar = modo === 'aplicar';
   const r = await ejecutarCorrecciones({ aplicar });
   const estado = aplicar ? 'aplicado' : 'pendiente';
-  const hay = r.tarjeta.archivos > 0 || r.pagos.encontrados > 0 || r.esperas.encontrados > 0 || r.comprasDeCartola.contadores.length > 0 || r.comprasDeCartola.nombres.length > 0 || r.credito.creadas > 0 || r.credito.vinculadas > 0 || (aplicar ? r.cuotas.creadas + r.cuotas.actualizadas + r.cuotas.ligados : r.cuotas.movimientos) > 0;
+  const hay = r.tarjeta.archivos > 0 || r.pagos.encontrados > 0 || r.esperas.encontrados > 0 || r.comprasDeCartola.contadores.length > 0 || r.comprasDeCartola.nombres.length > 0 || r.credito.creadas > 0 || r.credito.vinculadas > 0 || r.credito.leidos > 0 || r.credito.sinFacturado.length > 0 || (aplicar ? r.cuotas.creadas + r.cuotas.actualizadas + r.cuotas.ligados : r.cuotas.movimientos) > 0;
   if (!hay) return;
   const [, lineaPagos, lineaCredito, lineaEsperas, lineaCuotas, lineaCompras] = lineasDeCorrecciones(r);
   if (r.tarjeta.archivos > 0) {
@@ -1474,6 +1459,12 @@ async function correccionesDeCartolas({ problemas, modo, cambios }) {
     problemas.push(problemaBase({
       tipo: 'correccion', origen: 'cartola', mensaje: lineaPagos, que_no_cuadra: 'Abonos de una tarjeta de crédito contados como ingreso',
       por_que: 'En una cartola de tarjeta de crédito los abonos y pagos son pagos a la tarjeta, no ingresos', accion_sugerida: 'Reclasificarlos como pago_tarjeta', estado
+    }));
+  }
+  if (r.credito.sinFacturado.length > 0) {
+    problemas.push(problemaBase({
+      tipo: 'correccion', origen: 'cartola', mensaje: `No pude leer el monto facturado de ${r.credito.sinFacturado.length} cartola(s) de tarjeta (${r.credito.sinFacturado.slice(0, 3).join(', ')}): quedó vacío, no se inventó un monto`,
+      que_no_cuadra: 'Falta el monto total facturado de una cartola', por_que: 'No encontré «MONTO TOTAL FACTURADO A PAGAR» con un monto legible', accion_sugerida: 'Revisar la cartola', estado: 'pendiente'
     }));
   }
   if (r.credito.creadas > 0 || r.credito.vinculadas > 0) {

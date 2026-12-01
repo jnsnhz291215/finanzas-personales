@@ -35,10 +35,11 @@ export async function registrarArchivoDeCarga(cargaId, nombreArchivo, cuentaId =
   const d = res.datosCuenta ?? {};
   const [r] = await query(
     `INSERT INTO archivos_importados (nombre_archivo, hash_archivo, cuenta_id, cantidad_movimientos, ruta_archivo, vencimiento, facturacion,
-                                      cupo_total, cupo_utilizado, cupo_disponible, total_facturado, titular)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                                      cupo_total, cupo_utilizado, cupo_disponible, total_facturado, titular, minimo_pagar, datos_version)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [nombreArchivo, res.hash, cuentaId, Number(res.cantidad ?? 0), ruta, fechaOnull(res.vencimiento), fechaOnull(res.facturacion),
-      d.cupoTotal ?? null, d.cupoUtilizado ?? null, d.cupoDisponible ?? null, d.montoFacturado ?? null, d.titular ? String(d.titular).slice(0, 150) : null]
+      d.cupoTotal ?? null, d.cupoUtilizado ?? null, d.cupoDisponible ?? null, d.montoFacturado ?? null, d.titular ? String(d.titular).slice(0, 150) : null,
+      d.montoMinimo ?? null, res.datosCuenta ? 2 : null]
   );
   // Con esa cartola ya registrada, la cuenta de crédito de su tarjeta se crea, se vincula y se actualiza
   if (cuentaId) {

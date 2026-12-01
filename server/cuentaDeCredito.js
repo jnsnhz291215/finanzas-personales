@@ -47,7 +47,9 @@ export function datosMasRecientes(archivos) {
     cupo_total: primero('cupo_total', numero),
     cupo_utilizado: ultima && numero(ultima.cupo_utilizado) !== null ? numero(ultima.cupo_utilizado) : primero('cupo_utilizado', numero),
     cupo_disponible: ultima && numero(ultima.cupo_disponible) !== null ? numero(ultima.cupo_disponible) : primero('cupo_disponible', numero),
-    monto_facturado: primero('total_facturado', numero),
+    // El facturado y el mínimo son los de la cartola más reciente (no se completan con los de una anterior: no serían de este período)
+    monto_facturado: ultima ? numero(ultima.total_facturado) : null,
+    monto_minimo: ultima ? numero(ultima.minimo_pagar) : null,
     fecha_facturacion: primero('facturacion', dia),
     fecha_vencimiento: primero('vencimiento', dia),
     titular: primero('titular', (t) => (t ? String(t).trim() || null : null))
@@ -74,7 +76,7 @@ export async function sincronizarCuentaDeCredito(tarjetaId, { aplicar = true } =
   if (!tarjeta || tarjeta.tipo !== 'tarjeta_credito') return { ok: false, motivo: 'no_es_tarjeta_credito' };
 
   const [archivos] = await query(
-    `SELECT id, facturacion, vencimiento, cupo_total, cupo_utilizado, cupo_disponible, total_facturado, titular FROM archivos_importados WHERE cuenta_id = ?`,
+    `SELECT id, facturacion, vencimiento, cupo_total, cupo_utilizado, cupo_disponible, total_facturado, minimo_pagar, titular FROM archivos_importados WHERE cuenta_id = ?`,
     [tarjetaId]
   );
   if (archivos.length === 0) return { ok: false, motivo: 'sin_cartolas' };
@@ -125,9 +127,9 @@ export async function sincronizarCuentaDeCredito(tarjetaId, { aplicar = true } =
   let actualizada = false;
   if (creada || esMasReciente(datos.fecha_facturacion, cuenta?.fecha_facturacion)) {
     await query(
-      `UPDATE cuentas SET cupo_total = COALESCE(?, cupo_total), cupo_utilizado = ?, cupo_disponible = ?, monto_facturado = ?, fecha_facturacion = ?, fecha_vencimiento = ?,
+      `UPDATE cuentas SET cupo_total = COALESCE(?, cupo_total), cupo_utilizado = ?, cupo_disponible = ?, monto_facturado = ?, monto_minimo = ?, fecha_facturacion = ?, fecha_vencimiento = ?,
               titular = COALESCE(titular, ?), actualizado_en = CURRENT_TIMESTAMP WHERE id = ?`,
-      [datos.cupo_total, datos.cupo_utilizado, datos.cupo_disponible, datos.monto_facturado, datos.fecha_facturacion, datos.fecha_vencimiento, datos.titular, cuentaId]
+      [datos.cupo_total, datos.cupo_utilizado, datos.cupo_disponible, datos.monto_facturado, datos.monto_minimo, datos.fecha_facturacion, datos.fecha_vencimiento, datos.titular, cuentaId]
     );
     actualizada = true;
   }

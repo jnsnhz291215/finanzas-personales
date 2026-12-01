@@ -113,11 +113,14 @@ export async function crearPagosPorPartesDeCartolas({ aplicar = true } = {}) {
 export async function crearCuentasDeCredito({ aplicar = true } = {}) {
   const query = await consulta();
   const { analizarArchivo } = await import('./analisisArchivos.js');
+  const { VERSION_LECTURA_DE_CUENTA } = await import('./cartolas.js');
+  // Las cartolas de tarjeta de crédito que todavía no se leyeron con el lector actual (monto facturado, cupo, fechas y mínimo): se releen y esos datos se sobrescriben
   const [archivos] = await query(
-    `SELECT a.id, a.ruta_archivo, a.vencimiento, a.facturacion, a.total_facturado FROM archivos_importados a JOIN cuentas c ON c.id = a.cuenta_id
-     WHERE c.tipo = 'tarjeta_credito' AND a.ruta_archivo IS NOT NULL AND a.cupo_total IS NULL AND a.cupo_utilizado IS NULL AND a.cupo_disponible IS NULL AND a.titular IS NULL`
+    `SELECT a.id, a.ruta_archivo, a.nombre_archivo FROM archivos_importados a JOIN cuentas c ON c.id = a.cuenta_id
+     WHERE c.tipo = 'tarjeta_credito' AND a.ruta_archivo IS NOT NULL AND (a.datos_version IS NULL OR a.datos_version < ?) ORDER BY a.id`,
+    [VERSION_LECTURA_DE_CUENTA]
   );
-  const salida = { archivos: 0, leidos: 0 };
+  const salida = { archivos: 0, leidos: 0, sinFacturado: [], sinLeer: 0 };
   const fecha = (f) => (/^\d{4}-\d{2}-\d{2}$/.test(String(f ?? '')) ? String(f) : null);
   for (const a of archivos) {
     try {
@@ -125,21 +128,26 @@ export async function crearCuentasDeCredito({ aplicar = true } = {}) {
       const abs = path.resolve(raiz, String(a.ruta_archivo));
       if (!dentroDe(raiz, abs)) continue;
       const analisis = await analizarArchivo({ buffer: await fs.readFile(abs), ext: path.extname(abs).toLowerCase(), nombre: path.basename(abs), sinIA: true });
-      if (analisis.estado !== 'ok') continue;
+      if (analisis.estado !== 'ok' || !analisis.esEstadoTarjeta) {
+        salida.sinLeer++;
+        continue;
+      }
       const d = analisis.datosCuenta ?? {};
-      if (![d.cupoTotal, d.cupoUtilizado, d.cupoDisponible, d.titular].some(v => v !== null && v !== undefined)) continue;
       salida.archivos++;
+      // Si el monto facturado no se puede leer queda NULL (no se inventa): el informe lo dice
+      if (d.montoFacturado === null || d.montoFacturado === undefined) salida.sinFacturado.push(a.nombre_archivo);
       if (!aplicar) continue;
       await query(
-        `UPDATE archivos_importados SET cupo_total = ?, cupo_utilizado = ?, cupo_disponible = ?, titular = ?,
-                vencimiento = COALESCE(vencimiento, ?), facturacion = COALESCE(facturacion, ?), total_facturado = COALESCE(total_facturado, ?) WHERE id = ?`,
-        [d.cupoTotal ?? null, d.cupoUtilizado ?? null, d.cupoDisponible ?? null, d.titular ? String(d.titular).slice(0, 150) : null,
-          fecha(analisis.vencimiento), fecha(analisis.facturacion), d.montoFacturado ?? null, a.id]
+        `UPDATE archivos_importados SET cupo_total = ?, cupo_utilizado = ?, cupo_disponible = ?, titular = ?, total_facturado = ?, minimo_pagar = ?,
+                vencimiento = ?, facturacion = ?, periodo_desde = COALESCE(periodo_desde, ?), periodo_hasta = COALESCE(periodo_hasta, ?), datos_version = ? WHERE id = ?`,
+        [d.cupoTotal ?? null, d.cupoUtilizado ?? null, d.cupoDisponible ?? null, d.titular ? String(d.titular).slice(0, 150) : null, d.montoFacturado ?? null, d.montoMinimo ?? null,
+          fecha(analisis.vencimiento), fecha(analisis.facturacion), fecha(d.periodoDesde), fecha(d.periodoHasta), VERSION_LECTURA_DE_CUENTA, a.id]
       );
       salida.leidos++;
     } catch (error) {
       // Un archivo que ya no está no impide revisar los demás (Sincronizar lo informa aparte)
       if (error.code !== 'ENOENT') console.error('Error al leer los datos de la cuenta de una cartola:', error.code ?? error.name);
+      salida.sinLeer++;
     }
   }
   const { sincronizarTodasLasCuentasDeCredito } = await import('./cuentaDeCredito.js');
@@ -219,7 +227,8 @@ export function lineasDeCorrecciones(r) {
   return [
     `Cartolas con otra tarjeta${verbo}: ${r.tarjeta.archivos} (${r.tarjeta.movimientos} movimientos pasan a la tarjeta con esos últimos 4)`,
     `Abonos de tarjeta de crédito que eran ingreso${verbo}: ${r.pagos.encontrados}, ${r.aplicado ? `reclasificados como pago_tarjeta: ${r.pagos.cambiados}` : 'se reclasificarían como pago_tarjeta'}`,
-    `Cuentas de crédito de las tarjetas${verbo}: ${r.credito.creadas} ${r.aplicado ? 'creadas' : 'se crearían'}, ${r.credito.vinculadas} tarjeta(s) ${r.aplicado ? 'vinculadas' : 'se vincularían'}, ${r.credito.actualizadas} con el cupo ${r.aplicado ? 'actualizado' : 'por actualizar'}${r.credito.leidos ? ` (leí los datos de ${r.credito.leidos} cartola(s) ya importadas)` : ''}`,
+    `Cuentas de crédito de las tarjetas${verbo}: ${r.credito.creadas} ${r.aplicado ? 'creadas' : 'se crearían'}, ${r.credito.vinculadas} tarjeta(s) ${r.aplicado ? 'vinculadas' : 'se vincularían'}, ${r.credito.actualizadas} con el cupo ${r.aplicado ? 'actualizado' : 'por actualizar'}. ` +
+      `Cartolas de tarjeta releídas (monto facturado, cupo, fechas y mínimo)${verbo}: ${r.aplicado ? r.credito.leidos : r.credito.archivos}${r.credito.sinFacturado.length ? `; sin monto facturado legible (quedó vacío, no se inventó): ${r.credito.sinFacturado.length} (${r.credito.sinFacturado.slice(0, 3).join(', ')})` : ''}${r.credito.sinLeer ? `; no se pudieron leer: ${r.credito.sinLeer}` : ''}`,
     `Abonos de tarjeta de crédito en espera (preguntas pendientes)${verbo}: ${r.esperas.encontrados}, ${r.aplicado ? `cerrados guardándolos como pago_tarjeta: ${r.esperas.aceptados}` : 'se guardarían como pago_tarjeta'}`,
     r.aplicado
       ? `Pagos por partes de cuotas de cartola: ${r.cuotas.creadas} creados, ${r.cuotas.actualizadas} actualizados, ${r.cuotas.ligados} movimientos ligados`

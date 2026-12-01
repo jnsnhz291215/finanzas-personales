@@ -627,12 +627,13 @@ String etiquetaDeTipo(String? tipo) =>
 
 /// El cupo y los saldos de la cartola más reciente de una cuenta de crédito.
 class CreditoInfo {
-  const CreditoInfo({this.cupoTotal, this.cupoUtilizado, this.cupoDisponible, this.montoFacturado, this.fechaFacturacion, this.fechaVencimiento});
+  const CreditoInfo({this.cupoTotal, this.cupoUtilizado, this.cupoDisponible, this.montoFacturado, this.montoMinimo, this.fechaFacturacion, this.fechaVencimiento});
 
   final num? cupoTotal;
   final num? cupoUtilizado;
   final num? cupoDisponible;
   final num? montoFacturado;
+  final num? montoMinimo;
   final String? fechaFacturacion;
   final String? fechaVencimiento;
 
@@ -646,6 +647,7 @@ class CreditoInfo {
       cupoUtilizado: n(j['cupo_utilizado']),
       cupoDisponible: n(j['cupo_disponible']),
       montoFacturado: n(j['monto_facturado']),
+      montoMinimo: n(j['monto_minimo']),
       fechaFacturacion: _txt(j['fecha_facturacion']),
       fechaVencimiento: _txt(j['fecha_vencimiento']),
     );

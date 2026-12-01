@@ -200,6 +200,7 @@ export function datosDeCredito(c) {
     cupo_utilizado: monto(c.cupo_utilizado),
     cupo_disponible: monto(c.cupo_disponible),
     monto_facturado: monto(c.monto_facturado),
+    monto_minimo: monto(c.monto_minimo),
     fecha_facturacion: fechaSola(c.fecha_facturacion),
     fecha_vencimiento: fechaSola(c.fecha_vencimiento)
   };
@@ -276,7 +277,7 @@ export function agruparCuentas(filas) {
 // ---------------------------------------------------------------------------
 
 const COLUMNAS = `c.id, c.nombre, c.nombre_mostrar, c.tipo, c.banco, c.titular, c.ultimos4, c.ultimos4_cuenta, c.activa, c.predeterminada, c.origen,
-  c.cuenta_vinculada_id, c.es_principal, c.historial_desde, c.cupo_total, c.cupo_utilizado, c.cupo_disponible, c.monto_facturado, c.fecha_facturacion, c.fecha_vencimiento`;
+  c.cuenta_vinculada_id, c.es_principal, c.historial_desde, c.cupo_total, c.cupo_utilizado, c.cupo_disponible, c.monto_facturado, c.monto_minimo, c.fecha_facturacion, c.fecha_vencimiento`;
 const MOVIMIENTOS = '(SELECT COUNT(*) FROM movimientos m WHERE m.cuenta_id = c.id OR m.cuenta_destino_id = c.id) AS movimientos';
 
 /** Las filas para la vista: activas (o todas) con su cantidad de movimientos */
