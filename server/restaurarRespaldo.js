@@ -4,7 +4,8 @@
  *
  *  - Antes de restaurar se hace OTRO respaldo del estado de ahora (respaldos/antes-de-restaurar-AAAAMMDD-HHMMSS/) para poder volver atrás.
  *  - SQLite: se copian de vuelta TODAS las tablas del respaldo (menos usuario) con las claves foráneas apagadas durante la copia.
- *    MariaDB: se importa el volcado completo con mysql (sin shell; la contraseña va en un archivo de opciones temporal).
+ *    MariaDB: se importa el .sql con mysql (sin shell; la contraseña va en un archivo de opciones temporal).
+ *    Sirve el volcado de mariadb-dump/mysqldump y el de Node (DROP TABLE, CREATE TABLE e INSERT por fila).
  *  - Los archivos: se borra el storage actual (salvo respaldos/) y se descomprime el .tar.gz del respaldo.
  *  - Las sesiones de la app se cierran al final (las del respaldo no deben revivir).
  */

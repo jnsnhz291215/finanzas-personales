@@ -327,6 +327,12 @@ export function lineasDeResumen(r) {
 /** Describe un error del borrado para el usuario: paso y causa */
 export function describirFalloBorrado(error) {
   const paso = error?.paso ?? 'borrado';
+  if (paso === 'respaldo' && error?.comando) {
+    const completa = String(error.causaDump || 'sin detalle del volcado');
+    const causa = completa.length > 1500 ? `${completa.slice(0, 1500)}… (el resto está en el log)` : completa;
+    const mensaje = `Paso ${paso}. Comando: ${error.comando}. Causa: ${causa}`;
+    return { paso, causa, mensaje };
+  }
   const d = describirError(error, paso === 'respaldo' ? 'respaldo' : 'borrar_todo', error?.objeto ?? 'los datos', { registrar: true });
   return { paso, causa: d.causa, mensaje: d.plano };
 }

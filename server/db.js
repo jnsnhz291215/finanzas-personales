@@ -23,6 +23,8 @@ console.log(`✓ Motor de base de datos: ${MOTOR_ELEGIDO}`);
 let dbModule;
 // Motor de BD en uso: 'sqlite' o 'mariadb' (lo usa el reset del bot para respaldar y borrar)
 let motor = 'sqlite';
+// La misma conexión que usa el pool. El respaldo la lee de aquí y no vuelve a abrir el .env.
+let datosConexion = null;
 
 if (MOTOR_ELEGIDO === 'mariadb') {
   // Usar MySQL en producción
@@ -43,6 +45,13 @@ if (MOTOR_ELEGIDO === 'mariadb') {
     waitForConnections: true,
     connectionLimit: 10,
     queueLimit: 0
+  };
+  datosConexion = {
+    host: config.host,
+    port: config.port,
+    user: config.user,
+    password: config.password,
+    database: config.database
   };
 
   let pool;
@@ -714,3 +723,8 @@ if (MOTOR_ELEGIDO === 'mariadb') {
 
 export const { getConnection, inicializarDB, query } = dbModule;
 export const motorDB = motor;
+
+/** Host, puerto, usuario, contraseña y base que ya usa el pool. Null si el motor es SQLite. */
+export function configDeConexion() {
+  return datosConexion;
+}

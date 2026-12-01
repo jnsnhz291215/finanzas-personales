@@ -18,7 +18,7 @@ import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
-import { createReadStream } from 'fs';
+import { createReadStream, constants as fsConstants } from 'fs';
 import { execFile, spawn } from 'child_process';
 import { rutaRaiz, carpetaBase, TIPOS } from './storage.js';
 
@@ -179,35 +179,144 @@ export function ejecutar(programa, argumentos, { timeoutMs = 10 * 60 * 1000 } = 
   });
 }
 
-function configMariaDB() {
-  return {
-    host: process.env.DB_HOST,
-    port: parseInt(process.env.DB_PORT) || 3306,
-    user: process.env.DB_USER || 'root',
-    password: process.env.DB_PASSWORD || '',
-    database: process.env.DB_NAME || 'finanzas_personales_juan'
-  };
+async function configMariaDB() {
+  const { configDeConexion } = await dbModulo();
+  const config = configDeConexion();
+  if (!config?.database) throw Object.assign(new Error('no hay configuración de MariaDB'), { codigo: 'CONFIG' });
+  return config;
 }
 
-/** Escribe el archivo de opciones (permisos 600), ejecuta `fn(ruta)` y lo borra siempre */
+/** localhost usa el socket y mysqldump sale con código 2 contra MariaDB en Docker. TCP va a 127.0.0.1. */
+function hostParaDump(host) {
+  const texto = String(host ?? '').trim();
+  if (!texto || texto === 'localhost' || texto === '127.0.0.1') return '127.0.0.1';
+  return texto;
+}
+
+function sinSecreto(texto, secreto) {
+  const plano = String(texto ?? '');
+  if (!secreto) return plano;
+  return plano.split(String(secreto)).join('***');
+}
+
+function comandoVisible(programa, argumentos) {
+  const nombre = path.basename(programa);
+  const visibles = argumentos.filter(a => !a.startsWith('--defaults-extra-file=') && !a.startsWith('--result-file='));
+  return [nombre, ...visibles].join(' ');
+}
+
+/** Escribe el archivo de opciones (permisos 600), ejecuta `fn(ruta)` y lo borra siempre. La contraseña no va en argumentos. */
 export async function conArchivoDeOpciones(fn) {
   const ruta = path.join(os.tmpdir(), `fin-mysql-${crypto.randomBytes(8).toString('hex')}.cnf`);
-  await fs.writeFile(ruta, contenidoOpcionesMysql(configMariaDB()), { mode: 0o600, flag: 'wx' });
+  const config = await configMariaDB();
+  await fs.writeFile(ruta, contenidoOpcionesMysql({ ...config, host: hostParaDump(config.host) }), { mode: 0o600, flag: 'wx' });
+  await fs.chmod(ruta, 0o600);
   try {
-    return await fn(ruta);
+    return await fn(ruta, config);
   } finally {
     await fs.unlink(ruta).catch(() => {});
   }
 }
 
-/** mysql con el volcado por stdin (spawn sin shell) */
-export function importarVolcado(rutaOpciones, rutaVolcado) {
+/** mysql con el volcado por stdin (spawn sin shell). Acepta el SQL de mysqldump y el volcado de Node. */
+export async function importarVolcado(rutaOpciones, rutaVolcado) {
+  const { database } = await configMariaDB();
   return new Promise((resolve, reject) => {
-    const hijo = spawn('mysql', [`--defaults-extra-file=${rutaOpciones}`, configMariaDB().database], { stdio: ['pipe', 'ignore', 'ignore'] });
-    hijo.on('error', (error) => reject(Object.assign(new Error('mysql no se pudo ejecutar'), { codigo: error.code ?? 'SPAWN' })));
-    hijo.on('close', (codigo) => (codigo === 0 ? resolve() : reject(Object.assign(new Error('mysql falló'), { codigo }))));
+    const hijo = spawn('mysql', [`--defaults-extra-file=${rutaOpciones}`, '--protocol=TCP', database], { stdio: ['pipe', 'ignore', 'pipe'] });
+    let stderr = '';
+    hijo.stderr.on('data', (trozo) => { stderr += trozo.toString(); });
+    hijo.on('error', (error) => reject(Object.assign(new Error('mysql no se pudo ejecutar'), { codigo: error.code ?? 'SPAWN', stderr })));
+    hijo.on('close', (codigo) => (codigo === 0 ? resolve() : reject(Object.assign(new Error('mysql falló'), { codigo, stderr }))));
     createReadStream(rutaVolcado).on('error', reject).pipe(hijo.stdin);
   });
+}
+
+function ejecutarDump(programa, argumentos) {
+  return new Promise((resolve, reject) => {
+    execFile(programa, argumentos, { timeout: 10 * 60 * 1000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+      const salida = String(stderr ?? '');
+      if (error) {
+        reject(Object.assign(new Error('falló el volcado'), {
+          codigo: error.code ?? 'EXEC',
+          stderr: salida,
+          programa
+        }));
+        return;
+      }
+      resolve(salida);
+    });
+  });
+}
+
+async function programaDump() {
+  for (const ruta of ['/usr/bin/mariadb-dump', '/usr/bin/mysqldump']) {
+    try {
+      await fs.access(ruta, fsConstants.X_OK);
+      return ruta;
+    } catch {
+      // el siguiente candidato
+    }
+  }
+  return 'mariadb-dump';
+}
+
+function causaDeStderr(stderr) {
+  const lineas = String(stderr ?? '').split('\n').map(l => l.trim()).filter(Boolean);
+  return lineas.join(' ') || 'el volcado no escribió la causa';
+}
+
+function sqlValor(valor) {
+  if (valor === null || valor === undefined) return 'NULL';
+  if (typeof valor === 'number') return Number.isFinite(valor) ? String(valor) : 'NULL';
+  if (typeof valor === 'bigint') return valor.toString();
+  if (typeof valor === 'boolean') return valor ? '1' : '0';
+  if (Buffer.isBuffer(valor)) return `X'${valor.toString('hex')}'`;
+  let texto = valor;
+  if (valor instanceof Date) texto = valor.toISOString().slice(0, 19).replace('T', ' ');
+  else if (typeof valor === 'object') texto = JSON.stringify(valor);
+  const escapado = String(texto)
+    .replace(/\\/g, '\\\\')
+    .replace(/\0/g, '\\0')
+    .replace(/\n/g, '\\n')
+    .replace(/\r/g, '\\r')
+    .replace(/\u001a/g, '\\Z')
+    .replace(/'/g, "\\'");
+  return `'${escapado}'`;
+}
+
+const identificar = (nombre) => `\`${String(nombre).replace(/`/g, '``')}\``;
+
+/** SHOW CREATE TABLE más un INSERT por fila. Lo importa el mismo mysql de Restaurar respaldo. */
+async function volcadoNode(destino) {
+  const { getConnection } = await dbModulo();
+  const pool = await getConnection();
+  const [tablas] = await pool.query(
+    `SELECT TABLE_NAME AS nombre FROM information_schema.TABLES
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME`
+  );
+  const lineas = [
+    '-- metodo: node',
+    'SET NAMES utf8mb4;',
+    "SET SQL_MODE='NO_AUTO_VALUE_ON_ZERO';",
+    'SET FOREIGN_KEY_CHECKS=0;'
+  ];
+  for (const tabla of tablas) {
+    const nombre = String(tabla.nombre ?? tabla.TABLE_NAME ?? '');
+    if (!nombre) continue;
+    const [crea] = await pool.query(`SHOW CREATE TABLE ${identificar(nombre)}`);
+    const create = crea[0]?.['Create Table'] ?? crea[0]?.['Create table'];
+    if (!create) throw new Error(`SHOW CREATE TABLE no devolvió ${nombre}`);
+    lineas.push(`DROP TABLE IF EXISTS ${identificar(nombre)};`);
+    lineas.push(`${create};`);
+    const [filas] = await pool.query(`SELECT * FROM ${identificar(nombre)}`);
+    for (const fila of filas) {
+      const columnas = Object.keys(fila);
+      const valores = columnas.map(c => sqlValor(fila[c]));
+      lineas.push(`INSERT INTO ${identificar(nombre)} (${columnas.map(identificar).join(', ')}) VALUES (${valores.join(', ')});`);
+    }
+  }
+  lineas.push('SET FOREIGN_KEY_CHECKS=1;');
+  await fs.writeFile(destino, `${lineas.join('\n')}\n`, { mode: 0o600 });
 }
 
 // ---------------------------------------------------------------------------
@@ -248,14 +357,57 @@ export async function crearRespaldo(prefijo = 'reset', { nombre: nombreDado = nu
       if (await tamano(destino) === 0) throw new Error('la copia de la base de datos quedó vacía');
     } else {
       const destino = path.join(absoluta, NOMBRE_BD_MARIADB);
-      await conArchivoDeOpciones(opciones => ejecutar('mysqldump', [
-        `--defaults-extra-file=${opciones}`,
-        '--single-transaction',
-        '--routines',
-        `--result-file=${destino}`,
-        configMariaDB().database
-      ]));
-      if (await tamano(destino) === 0) throw new Error('el volcado quedó vacío');
+      const programa = await programaDump();
+      let comandoUsado = null;
+      try {
+        await conArchivoDeOpciones(async (opciones, config) => {
+          const host = hostParaDump(config.host);
+          const puerto = String(config.port || 3306);
+          const args = [
+            `--defaults-extra-file=${opciones}`,
+            `--host=${host}`,
+            '--protocol=TCP',
+            `--port=${puerto}`,
+            `--user=${config.user}`,
+            '--single-transaction',
+            '--routines',
+            `--result-file=${destino}`,
+            config.database
+          ];
+          const visible = comandoVisible(programa, args);
+          comandoUsado = visible;
+          try {
+            const stderr = await ejecutarDump(programa, args);
+            if (stderr.trim()) console.error(`[respaldo] stderr de ${path.basename(programa)}:\n${sinSecreto(stderr, config.password)}`);
+          } catch (error) {
+            error.comando = visible;
+            error.causaDump = sinSecreto(causaDeStderr(error.stderr), config.password);
+            error.stderr = sinSecreto(error.stderr, config.password);
+            throw error;
+          }
+        });
+        if (await tamano(destino) === 0) {
+          throw Object.assign(new Error('el volcado quedó vacío'), { codigo: 'VACIO', comando: comandoUsado, causaDump: 'el volcado quedó vacío', stderr: '' });
+        }
+        console.error(`[respaldo] método: ${programa}`);
+      } catch (errorDump) {
+        const stderr = sinSecreto(errorDump.stderr ?? '', (await configMariaDB()).password);
+        console.error(`[respaldo] stderr completo de ${path.basename(programa)}:\n${stderr || '(vacío)'}`);
+        console.error(`[respaldo] el dump falló (${errorDump.codigo ?? errorDump.code ?? 'sin código'}); intento el volcado de Node`);
+        await fs.rm(destino, { force: true }).catch(() => {});
+        try {
+          await volcadoNode(destino);
+          if (await tamano(destino) === 0) throw new Error('el volcado de Node quedó vacío');
+          console.error('[respaldo] método usado: volcado de Node');
+        } catch (errorNode) {
+          throw Object.assign(errorNode, {
+            codigo: errorDump.codigo ?? errorNode.codigo ?? 'RESPALDO',
+            comando: errorDump.comando,
+            causaDump: errorDump.causaDump || causaDeStderr(stderr),
+            stderr
+          });
+        }
+      }
     }
 
     // storage sin respaldos/ (para no copiarse a sí mismo) ni tmp/
@@ -264,7 +416,15 @@ export async function crearRespaldo(prefijo = 'reset', { nombre: nombreDado = nu
     if (await tamano(tar) === 0) throw new Error('el archivo de storage quedó vacío');
   } catch (error) {
     await fs.rm(absoluta, { recursive: true, force: true }).catch(() => {});
-    throw Object.assign(new Error('no se pudo crear el respaldo'), { codigo: error.codigo ?? error.code ?? 'RESPALDO' });
+    const mensaje = error.comando
+      ? `Paso respaldo. Comando: ${error.comando}. Causa: ${error.causaDump || error.message}`
+      : 'no se pudo crear el respaldo';
+    throw Object.assign(new Error(mensaje), {
+      codigo: error.codigo ?? error.code ?? 'RESPALDO',
+      comando: error.comando,
+      causaDump: error.causaDump,
+      stderr: error.stderr
+    });
   }
 
   return { ruta: `respaldos/${nombre}`, absoluta };
