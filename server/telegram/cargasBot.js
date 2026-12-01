@@ -5,7 +5,7 @@
  * Botones (prefijo ep): epr_<carga|0> revisar · epl_x más tarde · epo_x recordatorio sí/no · epa_<mov> aceptar · epd_<mov> descartar ·
  * epc_<mov> cambiar categoría · epk_<mov>_<cat> elegir categoría · epu_<mov> cambiar cuenta · epv_<mov>_<cuenta> elegir cuenta · epm_<mov> editar monto ·
  * ept_<carga> aceptar todos los que quedan sin dudas · epy_<mov> «sí, ya la pagué» · epn_<mov> «no, aún no» · epz_<mov> corregir cuántas van pagadas ·
- * epw_<mov>_<n> elegir cuántas.
+ * epw_<mov>_<n> elegir cuántas · epq_<mov>_<cargo> elegir el cargo que paga la cartola.
  * Las preguntas llevan botones temporales (botonesTemporales.js): vencen a los 15 minutos y /pendientes las retoma.
  */
 
@@ -108,6 +108,26 @@ export function tecladoMovimiento(m, cargaId) {
   if (m.motivo_codigo === 'cuota_mp') {
     return [
       [{ text: 'Crear el pago por partes', callback_data: `epa_${m.id}` }, { text: 'Es un gasto', callback_data: `eph_${m.id}` }],
+      botonCerrar()
+    ];
+  }
+  if (m.motivo_codigo === 'pago_cartola') {
+    const candidatos = m.datos?.candidatos ?? [];
+    if (candidatos.length <= 1) {
+      return [
+        [{ text: 'Sí', callback_data: `epa_${m.id}` }, { text: 'No', callback_data: `epd_${m.id}` }],
+        botonCerrar()
+      ];
+    }
+    const etiqueta = (c) => {
+      const f = String(c.fecha ?? '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+      const dia = f ? `${f[3]}-${f[2]}` : String(c.fecha ?? '');
+      const glosa = String(c.descripcion ?? '').replace(/\s+/g, ' ').slice(0, 22);
+      return `${dia} ${dinero(c.monto)} ${glosa}`.trim().slice(0, 60);
+    };
+    return [
+      ...candidatos.map((c) => [{ text: etiqueta(c), callback_data: `epq_${m.id}_${c.id}` }]),
+      [{ text: 'Ninguno', callback_data: `epd_${m.id}` }],
       botonCerrar()
     ];
   }
@@ -243,7 +263,7 @@ export function crearCargasBot(ctx) {
       await editar('¿Cuántas cuotas faltan, contando este pago? Escribe el número.', { chat_id: chatId, message_id: messageId });
       return undefined;
     }
-    if (r.ok) return resolver(chatId, messageId, 'Aceptado: lo guardé como movimiento.');
+    if (r.ok) return resolver(chatId, messageId, r.ligado ? 'Listo: lo marqué como pago de esa cartola.' : 'Aceptado: lo guardé como movimiento.');
     if (r.motivo === 'sin_cuenta') {
       await editar('No sé de qué cuenta es: elige una.', { chat_id: chatId, message_id: messageId });
       return elegirCuenta(chatId, messageId, id);
@@ -400,6 +420,11 @@ export function crearCargasBot(ctx) {
         case 'y': await yaPague(chatId, messageId, id); break;
         case 'n': await aunNo(chatId, messageId, id); break;
         case 'z': await corregir(chatId, messageId, id); break;
+        case 'q': {
+          const r = await aceptarEspera(id, { movimientoPagoId: Number(b) });
+          await resolver(chatId, messageId, r.ok ? 'Listo: lo marqué como pago de esa cartola.' : 'No pude ligarlo.');
+          break;
+        }
         case 'w': {
           const mov = await obtenerEspera(id);
           const compra = mov?.compra_cuota_id ? await fijarCuotasPagadas(mov.compra_cuota_id, Number(b)) : null;

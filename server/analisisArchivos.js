@@ -3,7 +3,8 @@
  * de la app (cargas/analizarLote.js). No guarda nada. Las reglas locales van primero; solo un PDF que no alcanza con reglas pasa por Gemini, y ahí
  * solo va el texto ya enmascarado (nunca imágenes ni datos sensibles).
  *
- * Devuelve { estado: 'ok', movimientos, origen, banco, ultimos4, formato, esEstadoTarjeta?, vencimiento?, facturacion? } o { estado: 'ilegible' | 'escaneado', causa? }.
+ * Devuelve { estado: 'ok', movimientos, origen, banco, ultimos4, formato, esEstadoTarjeta?, vencimiento?, facturacion? } o { estado: 'ilegible' | 'escaneado' | 'no_reconocido', causa? }.
+ * `sinIA` (lo usa Sincronizar) no llama a Gemini: un PDF sin movimientos locales queda `no_reconocido`. Sin ese flag la carga normal sigue igual.
  */
 
 import { analizarCartola, analizarPDF, analizarTexto } from './cartolas.js';
@@ -12,7 +13,7 @@ import { describirError } from './telegram/errores.js';
 
 export const EXT_IMAGEN = ['.jpg', '.jpeg', '.png'];
 
-export async function analizarArchivo({ buffer, ext, nombre = 'el archivo' }) {
+export async function analizarArchivo({ buffer, ext, nombre = 'el archivo', sinIA = false }) {
   try {
     if (EXT_IMAGEN.includes(ext)) {
       // Foto de una cartola: OCR local y las mismas reglas del PDF (sin IA). Las tablas salen peor que en un PDF.
@@ -26,7 +27,13 @@ export async function analizarArchivo({ buffer, ext, nombre = 'el archivo' }) {
       };
     }
     if (ext === '.pdf') {
-      const r = await analizarPDF(buffer, { interpretarConIA: interpretarMovimientosCartola });
+      const r = await analizarPDF(buffer, { interpretarConIA: sinIA ? null : interpretarMovimientosCartola });
+      if (sinIA && (r.escaneado || r.movimientos.length === 0)) {
+        return {
+          estado: 'no_reconocido',
+          causa: r.escaneado ? 'el PDF está escaneado y no tiene texto' : 'las reglas locales no reconocieron el PDF'
+        };
+      }
       if (r.escaneado) return { estado: 'escaneado' };
       if (r.movimientos.length === 0) return { estado: 'ilegible' };
       return {

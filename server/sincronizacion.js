@@ -129,7 +129,7 @@ export function esCargoTransferencia(m) {
  * La ventana es desde la facturación hasta el vencimiento más 5 días hábiles, y el mes de la
  * transferencia tiene que ser uno de los meses de esa ventana.
  */
-export function calzarPagosDeCartola({ cartolas, transferencias, hoy }) {
+export function calzarPagosDeCartola({ cartolas, transferencias, hoy, rechazados = new Set() }) {
   const preparadas = cartolas.map((c) => {
     const fin = c.vencimiento ? sumarDiasHabiles(c.vencimiento, 5) : null;
     return { ...c, fin, meses: c.facturacion && fin ? mesesEntre(c.facturacion, fin) : [] };
@@ -137,35 +137,60 @@ export function calzarPagosDeCartola({ cartolas, transferencias, hoy }) {
   const enVentana = (t, c) => c.facturacion && c.fin && t.fecha >= c.facturacion && t.fecha <= c.fin && c.meses.includes(String(t.fecha).slice(0, 7));
   const calces = [];
   const problemas = [];
+  const preguntas = [];
   const usados = new Set();
 
   for (const c of preparadas) {
     if (!c.facturacion || !c.vencimiento || !c.total) continue;
-    const dentro = transferencias.filter((t) => enVentana(t, c) && !usados.has(t.id));
+    const dentro = transferencias.filter((t) => enVentana(t, c) && !usados.has(t.id) && !rechazados.has(`${t.id}:${c.id}`));
     const deOtra = (t) => preparadas.some((otra) => otra.id !== c.id && otra.facturacion && enVentana(t, otra));
     const exactosTodos = dentro.filter((t) => Math.round(Number(t.monto)) === Math.round(Number(c.total)));
     const exactos = exactosTodos.filter((t) => !deOtra(t));
-    const ya = exactos.find((t) => t.tipo_movimiento === 'pago_tarjeta' && Number(t.cuenta_destino_id) === Number(c.cuenta_id));
-    if (ya && exactos.length === 1) {
-      usados.add(ya.id);
+    const yaLigado = (t) => t.tipo_movimiento === 'pago_tarjeta' && Number(t.cuenta_destino_id) === Number(c.cuenta_id);
+    const libres = exactos.filter((t) => !yaLigado(t));
+    if (libres.length === 0 && exactos.length > 0) {
+      for (const t of exactos) usados.add(t.id);
+      continue;
+    }
+    if (libres.length > 1) {
+      for (const t of libres) usados.add(t.id);
+      preguntas.push({ cartola: c, candidatos: libres });
+      problemas.push({
+        cartola: c,
+        mensaje: `Cartola ${c.periodo} de ${c.nombre} por ${dinero(c.total)}: hay ${libres.length} cargos de ese monto. Hay que elegir uno en /pendientes, o ninguno.`,
+        por_que: 'Más de un cargo con el total facturado en la ventana de esta cartola',
+        accion: 'Preguntar en /pendientes cuál es el pago'
+      });
       continue;
     }
     if (exactosTodos.length > 1 || (exactosTodos.length === 1 && exactos.length === 0)) {
       problemas.push({
         cartola: c,
-        mensaje: `Cartola ${c.periodo} de ${c.nombre} por ${dinero(c.total)}: hay ${exactosTodos.length} transferencia${exactosTodos.length === 1 ? '' : 's'} de ese monto y no queda una sola para este período. No elijo.`,
-        por_que: 'Más de un candidato, o el mismo cargo cae en la ventana de otra cartola',
+        mensaje: `Cartola ${c.periodo} de ${c.nombre} por ${dinero(c.total)}: hay ${exactosTodos.length} cargo${exactosTodos.length === 1 ? '' : 's'} de ese monto y no queda uno solo para este período. No elijo.`,
+        por_que: 'El mismo cargo cae en la ventana de otra cartola',
         accion: 'Preguntar cuál es el pago'
       });
       continue;
     }
-    if (exactos.length === 1) {
-      usados.add(exactos[0].id);
-      calces.push({ cartola: c, transferencia: exactos[0] });
+    if (libres.length === 1 && esCargoTransferencia(libres[0])) {
+      usados.add(libres[0].id);
+      calces.push({ cartola: c, transferencia: libres[0] });
+      continue;
+    }
+    if (libres.length === 1) {
+      usados.add(libres[0].id);
+      preguntas.push({ cartola: c, candidatos: libres });
+      problemas.push({
+        cartola: c,
+        transferencia: libres[0],
+        mensaje: preguntaDePago(libres[0], c),
+        por_que: 'El monto y la fecha calzan, pero la glosa no dice transferencia ni pago de tarjeta',
+        accion: 'Preguntar en /pendientes si es el pago'
+      });
       continue;
     }
     const exclusivos = dentro.filter((t) => !deOtra(t));
-    const distintos = exclusivos.filter((t) => Math.round(Number(t.monto)) !== Math.round(Number(c.total)));
+    const distintos = exclusivos.filter((t) => esCargoTransferencia(t) && Math.round(Number(t.monto)) !== Math.round(Number(c.total)));
     if (distintos.length > 0) {
       for (const t of distintos) {
         const diferencia = Math.round(Number(t.monto) - Number(c.total));
@@ -189,7 +214,21 @@ export function calzarPagosDeCartola({ cartolas, transferencias, hoy }) {
       });
     }
   }
-  return { calces, problemas };
+  return { calces, problemas, preguntas };
+}
+
+function periodoVisible(periodo) {
+  const [anio, mes] = String(periodo ?? '').split('-');
+  return mes && anio ? `${mes}-${anio}` : String(periodo ?? '');
+}
+
+function fechaCorta(iso) {
+  const m = String(iso ?? '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[3]}-${m[2]}` : fechaCL(iso);
+}
+
+function preguntaDePago(cargo, cartola) {
+  return `¿Este cargo de ${dinero(cargo.monto)} del ${fechaCorta(cargo.fecha)} en ${cartola.cuentaOrigen} es el pago de la cartola de la tarjeta ${cartola.ultimos4} del periodo ${periodoVisible(cartola.periodo)}?`;
 }
 
 /** Diferencia entre dos saldos informados y los movimientos de por medio. El primero es el ancla. */
@@ -362,7 +401,7 @@ export async function ejecutar(id, opciones) {
     await leerArchivos({ id, problemas, movimientos, nombreCuenta, desde, hasta, modo, cambios });
     await duplicadosCruzados({ problemas, movimientos, nombreCuenta, desde, hasta, modo, cambios });
     await traspasosDelRango({ id, problemas, movimientos, nombreCuenta, desde, hasta, modo, cambios });
-    await pagosDeCartola({ problemas, nombreCuenta, desde, hasta, modo, cambios, hoy: fechaHoySantiago() });
+    await pagosDeCartola({ id, problemas, nombreCuenta, desde, hasta, modo, cambios, hoy: fechaHoySantiago() });
     await cuotasYAbonos({ problemas, nombreCuenta, desde, hasta, modo, cambios });
     await saldos({ problemas, nombreCuenta, desde, hasta });
     await integridad({ problemas, movimientos, nombreCuenta, desde, hasta });
@@ -481,12 +520,14 @@ async function proponerNuevo(mov, archivo, { problemas, nombreCuenta, modo, camb
 async function compararCartola(archivo, buffer, ctx) {
   const { analizarArchivo } = await import('./analisisArchivos.js');
   const ext = path.extname(String(archivo.ruta)).toLowerCase();
-  const analisis = await analizarArchivo({ buffer, ext, nombre: path.basename(String(archivo.ruta)) });
+  const nombre = path.basename(String(archivo.ruta));
+  const analisis = await analizarArchivo({ buffer, ext, nombre, sinIA: true });
   if (analisis.estado !== 'ok') {
+    const causa = analisis.causa || 'las reglas locales no lo reconocieron';
     ctx.problemas.push(problemaBase({
       tipo: 'archivo', origen: 'cartola', archivo: archivo.ruta, cuenta_id: archivo.cuenta_id, cuenta: ctx.nombreCuenta.get(archivo.cuenta_id) ?? null,
-      mensaje: `${path.basename(String(archivo.ruta))}: ${analisis.causa || 'no reconocí los movimientos'}`,
-      que_no_cuadra: 'La cartola no se pudo volver a leer', por_que: analisis.causa || analisis.estado, accion_sugerida: 'Revisar el archivo'
+      mensaje: `${nombre}: no reconocido. ${causa}`,
+      que_no_cuadra: 'La cartola no se pudo volver a leer', por_que: causa, accion_sugerida: 'Revisar el archivo'
     }));
     return;
   }
@@ -693,7 +734,7 @@ async function idsAhorro() {
 
 const CLAVE_PAGO_TARJETA = 'pago_tarjeta_total';
 
-async function pagosDeCartola({ problemas, nombreCuenta, desde, hasta, modo, cambios, hoy }) {
+async function pagosDeCartola({ id, problemas, nombreCuenta, desde, hasta, modo, cambios, hoy }) {
   const query = await consulta();
   const [prefs] = await query('SELECT valor FROM preferencias WHERE clave = ?', [CLAVE_PAGO_TARJETA]);
   let reglas = [];
@@ -725,9 +766,11 @@ async function pagosDeCartola({ problemas, nombreCuenta, desde, hasta, modo, cam
     }
     const tarjeta = tarjetas[0];
     const origen = origenes[0];
+    const [rechazos] = await query(`SELECT salida_id, entrada_id FROM calces_rechazados WHERE motivo = 'pago_cartola'`);
+    const rechazados = new Set(rechazos.map((r) => `${Number(r.salida_id)}:${Number(r.entrada_id)}`));
     const transferencias = cargos.filter((m) => Number(m.cuenta_id) === Number(origen.id)).map((m) => ({
       ...m, id: Number(m.id), fecha: String(m.fecha).slice(0, 10), monto: Number(m.monto), cuenta_destino_id: m.cuenta_destino_id == null ? null : Number(m.cuenta_destino_id)
-    })).filter(esCargoTransferencia);
+    }));
 
     const cartolas = [];
     for (const archivo of archivos.filter((a) => Number(a.cuenta_id) === Number(tarjeta.id))) {
@@ -769,11 +812,12 @@ async function pagosDeCartola({ problemas, nombreCuenta, desde, hasta, modo, cam
       const adelantada = cartolaSinVencer({ esEstadoTarjeta: true, vencimiento, facturacion, movimientos: [] }, hoy);
       cartolas.push({
         id: Number(archivo.id), cuenta_id: Number(tarjeta.id), nombre, archivo: archivo.ruta_archivo,
-        facturacion, vencimiento, total, periodo: facturacion.slice(0, 7), sinVencer: adelantada.sinVencer || vencimiento >= hoy
+        facturacion, vencimiento, total, periodo: facturacion.slice(0, 7), sinVencer: adelantada.sinVencer || vencimiento >= hoy,
+        ultimos4: digitos, cuentaOrigen: nombreCuenta.get(Number(origen.id)) ?? origen.nombre
       });
     }
 
-    const resultado = calzarPagosDeCartola({ cartolas, transferencias, hoy });
+    const resultado = calzarPagosDeCartola({ cartolas, transferencias, hoy, rechazados });
     for (const p of resultado.problemas) {
       problemas.push(problemaBase({
         tipo: 'pago_cartola', origen: 'cartola', archivo: p.cartola.archivo, cuenta: p.cartola.nombre, cuenta_id: p.cartola.cuenta_id,
@@ -802,7 +846,117 @@ async function pagosDeCartola({ problemas, nombreCuenta, desde, hasta, modo, cam
       });
       await anotarHistorial('pago_cartola', t.id, { tipo_movimiento: t.tipo_movimiento, cuenta_destino_id: t.cuenta_destino_id }, { tipo_movimiento: 'pago_tarjeta', cuenta_destino_id: Number(tarjeta.id) });
     }
+    for (const pregunta of resultado.preguntas ?? []) {
+      if (modo !== 'aplicar') continue;
+      await crearEsperaPago(pregunta, { sincronizacionId: id, cambios });
+    }
   }
+}
+
+async function crearEsperaPago(pregunta, { sincronizacionId, cambios }) {
+  const query = await consulta();
+  const cartola = pregunta.cartola;
+  const candidatos = pregunta.candidatos.map((t) => ({
+    id: t.id, fecha: t.fecha, monto: Math.round(Number(t.monto)), descripcion: String(t.descripcion ?? '').slice(0, 80),
+    tipo_movimiento: t.tipo_movimiento, cuenta_destino_id: t.cuenta_destino_id ?? null
+  }));
+  const [ya] = await query(
+    `SELECT id FROM movimientos_en_espera WHERE motivo_codigo = 'pago_cartola' AND estado = 'pendiente' AND datos LIKE ?`,
+    [`%"cartola_id":${cartola.id},%`]
+  );
+  if (ya.length > 0) return;
+  const ahora = Date.now();
+  const [carga] = await query(
+    `INSERT INTO cargas (origen, estado, creada, actualizada, recordatorio) VALUES ('sync', 'en_espera', ?, ?, 0)`,
+    [ahora, ahora]
+  );
+  const uno = candidatos.length === 1 ? candidatos[0] : null;
+  const texto = uno
+    ? preguntaDePago(uno, cartola)
+    : `Hay ${candidatos.length} cargos de ${dinero(cartola.total)} que podrían ser el pago de la cartola de la tarjeta ${cartola.ultimos4} del periodo ${periodoVisible(cartola.periodo)}. ¿Cuál es?`;
+  const descripcion = uno ? (uno.descripcion || texto) : texto;
+  const motivo = uno ? texto.slice(0, 250) : 'Elige el cargo que paga esta cartola, o ninguno.';
+  const datos = {
+    sincronizacion_id: sincronizacionId, cartola_id: cartola.id, tarjeta_id: cartola.cuenta_id,
+    ultimos4: cartola.ultimos4, periodo: cartola.periodo, cuenta_origen: cartola.cuentaOrigen, total: cartola.total, candidatos
+  };
+  const [esp] = await query(
+    `INSERT INTO movimientos_en_espera
+       (carga_id, orden, fecha, monto, tipo, descripcion, cuenta_id, cuenta_nombre, archivo, estado, motivo_codigo, motivo, datos, preguntado)
+     VALUES (?, 0, ?, ?, 'cargo', ?, ?, ?, ?, 'pendiente', 'pago_cartola', ?, ?, 0)`,
+    [carga.insertId, uno?.fecha || cartola.facturacion, cartola.total, descripcion, cartola.cuenta_id, cartola.nombre, String(cartola.archivo ?? '').slice(0, 255), motivo, JSON.stringify(datos)]
+  );
+  cambios.push({ tipo: 'espera', espera_id: Number(esp.insertId), carga_id: Number(carga.insertId) });
+}
+
+async function leerEsperaPago(id) {
+  const query = await consulta();
+  const [filas] = await query('SELECT * FROM movimientos_en_espera WHERE id = ?', [id]);
+  const f = filas[0];
+  if (!f || f.motivo_codigo !== 'pago_cartola') return null;
+  let datos = {};
+  try { datos = JSON.parse(f.datos || '{}'); } catch { datos = {}; }
+  return { id: Number(f.id), estado: f.estado, movimiento_id: f.movimiento_id == null ? null : Number(f.movimiento_id), datos };
+}
+
+export async function confirmarPagoCartola(esperaId, movimientoId) {
+  const espera = await leerEsperaPago(esperaId);
+  if (!espera) return { ok: false, motivo: 'no_existe' };
+  if (espera.estado === 'aceptado') return { ok: true, movimientoId: espera.movimiento_id };
+  if (espera.estado !== 'pendiente') return { ok: false, motivo: 'no_existe' };
+  const candidato = (espera.datos.candidatos ?? []).find((c) => Number(c.id) === Number(movimientoId));
+  if (!candidato) return { ok: false, motivo: 'no_existe' };
+  const query = await consulta();
+  const [actuales] = await query('SELECT tipo_movimiento, cuenta_destino_id FROM movimientos WHERE id = ?', [candidato.id]);
+  if (!actuales[0]) return { ok: false, motivo: 'no_existe' };
+  const antes = {
+    tipo_movimiento: actuales[0].tipo_movimiento,
+    cuenta_destino_id: actuales[0].cuenta_destino_id == null ? null : Number(actuales[0].cuenta_destino_id)
+  };
+  await query('UPDATE movimientos SET tipo_movimiento = ?, cuenta_destino_id = ? WHERE id = ?', ['pago_tarjeta', espera.datos.tarjeta_id, candidato.id]);
+  await query(`UPDATE movimientos_en_espera SET estado = 'aceptado', movimiento_id = ? WHERE id = ?`, [candidato.id, esperaId]);
+  const cambio = {
+    tipo: 'pago_tarjeta', movimiento_id: candidato.id,
+    antes,
+    despues: { tipo_movimiento: 'pago_tarjeta', cuenta_destino_id: espera.datos.tarjeta_id }
+  };
+  await anotarHistorial('pago_cartola', candidato.id, cambio.antes, cambio.despues);
+  await anexarCambio(espera.datos.sincronizacion_id, cambio);
+  const otros = (espera.datos.candidatos ?? []).filter((c) => Number(c.id) !== Number(candidato.id));
+  if (otros.length > 0) await guardarRechazos(otros, espera.datos.cartola_id, espera.datos.sincronizacion_id);
+  return { ok: true, movimientoId: candidato.id };
+}
+
+export async function rechazarPagoCartola(esperaId) {
+  const espera = await leerEsperaPago(esperaId);
+  if (!espera || espera.estado !== 'pendiente') return { ok: false };
+  await guardarRechazos(espera.datos.candidatos ?? [], espera.datos.cartola_id, null);
+  return { ok: true };
+}
+
+async function guardarRechazos(candidatos, cartolaId, sincronizacionId) {
+  const query = await consulta();
+  const { motorDB } = await import('./db.js');
+  const ignore = motorDB === 'sqlite' ? 'INSERT OR IGNORE' : 'INSERT IGNORE';
+  for (const c of candidatos) {
+    await query(
+      `${ignore} INTO calces_rechazados (salida_id, entrada_id, motivo, creado) VALUES (?, ?, 'pago_cartola', ?)`,
+      [c.id, cartolaId, Date.now()]
+    );
+    if (sincronizacionId) {
+      await anexarCambio(sincronizacionId, { tipo: 'rechazo_pago', salida_id: c.id, entrada_id: cartolaId });
+    }
+  }
+}
+
+async function anexarCambio(sincronizacionId, cambio) {
+  if (!sincronizacionId) return;
+  const query = await consulta();
+  const [filas] = await query('SELECT detalle, estado FROM sincronizaciones WHERE id = ?', [sincronizacionId]);
+  if (!filas[0] || filas[0].estado === 'deshecha') return;
+  const detalle = leerJson(filas[0].detalle, { problemas: [], cambios: [] });
+  detalle.cambios = [...(detalle.cambios ?? []), cambio];
+  await query('UPDATE sincronizaciones SET detalle = ? WHERE id = ?', [JSON.stringify(detalle), sincronizacionId]);
 }
 
 async function cuotasYAbonos({ problemas, nombreCuenta, desde, hasta, modo, cambios }) {
@@ -1089,6 +1243,8 @@ export async function deshacerSincronizacion(id) {
     else if (c.tipo === 'espera') await query(`UPDATE movimientos_en_espera SET estado = 'descartado', motivo = 'Sincronización deshecha' WHERE id = ? AND estado = 'pendiente'`, [c.espera_id]);
     else if (c.tipo === 'pago_tarjeta') {
       await query('UPDATE movimientos SET tipo_movimiento = ?, cuenta_destino_id = ? WHERE id = ?', [c.antes.tipo_movimiento, c.antes.cuenta_destino_id, c.movimiento_id]);
+    } else if (c.tipo === 'rechazo_pago') {
+      await query(`DELETE FROM calces_rechazados WHERE salida_id = ? AND entrada_id = ? AND motivo = 'pago_cartola'`, [c.salida_id, c.entrada_id]);
     }
   }
   await query(`UPDATE sincronizaciones SET estado = 'deshecha' WHERE id = ?`, [id]);

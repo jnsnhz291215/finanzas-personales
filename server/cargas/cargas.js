@@ -288,6 +288,9 @@ export async function descartarEspera(id) {
   if (m && ['posible_traspaso', 'traspaso_sin_par'].includes(m.motivo_codigo)) {
     await (await import('../traspasos.js')).rechazarPregunta(m);
   }
+  if (m?.motivo_codigo === 'pago_cartola') {
+    await (await import('../sincronizacion.js')).rechazarPagoCartola(id);
+  }
   await marcar(id, 'descartado');
   return cerrarSiCompleta(m?.carga_id);
 }
@@ -297,10 +300,18 @@ export async function descartarEspera(id) {
  * pago de esa cuota. Devuelve { ok, movimientoId } o { ok: false, motivo: 'sin_cuenta' | 'duplicada' | 'cuota_no_calza', esperada? }.
  * `forzarCuota` registra la cuota aunque su número no sea el que toca.
  */
-export async function aceptarEspera(id, { forzarCuota = false, cuotasFaltan = null } = {}) {
+export async function aceptarEspera(id, { forzarCuota = false, cuotasFaltan = null, movimientoPagoId = null } = {}) {
   const m = await obtenerEspera(id);
   if (!m) return { ok: false, motivo: 'no_existe' };
   if (m.estado === 'aceptado' || m.estado === 'editado') return { ok: true, movimientoId: m.movimiento_id };
+  if (m.motivo_codigo === 'pago_cartola') {
+    const elegido = movimientoPagoId ?? (m.datos?.candidatos?.length === 1 ? m.datos.candidatos[0].id : null);
+    if (!elegido) return { ok: false, motivo: 'elegir' };
+    const r = await (await import('../sincronizacion.js')).confirmarPagoCartola(id, elegido);
+    if (!r.ok) return r;
+    await cerrarSiCompleta(m.carga_id);
+    return { ok: true, movimientoId: r.movimientoId, ligado: true };
+  }
   if (['posible_traspaso', 'traspaso_sin_par'].includes(m.motivo_codigo)) {
     const r = await (await import('../traspasos.js')).aceptarPregunta(m);
     if (!r.ok) return r;
