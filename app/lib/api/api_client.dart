@@ -109,5 +109,6 @@ class ApiClient {
 
   Future<Map<String, dynamic>> get(String ruta, {Map<String, dynamic>? consulta}) => pedir('GET', ruta, consulta: consulta);
   Future<Map<String, dynamic>> post(String ruta, {Object? cuerpo, bool conAuth = true}) => pedir('POST', ruta, cuerpo: cuerpo, conAuth: conAuth);
+  Future<Map<String, dynamic>> patch(String ruta, {Object? cuerpo}) => pedir('PATCH', ruta, cuerpo: cuerpo);
   Future<Map<String, dynamic>> delete(String ruta) => pedir('DELETE', ruta);
 }

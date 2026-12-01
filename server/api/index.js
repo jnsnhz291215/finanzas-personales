@@ -9,7 +9,8 @@ import { middlewareRed, parsearRedes } from './red.js';
 import { responderError, manejarErrores } from './errores.js';
 import { exigirConfiguracion, exigirToken, crearRouterAuth } from './autenticacion.js';
 import { rutasSistema } from './sistema.js';
-import { rutasMovimientos, rutasResumen, rutasCategorias, rutasCuotas, rutasDeudas, rutasCuentas } from './recursos.js';
+import { rutasMovimientos, rutasResumen, rutasCategorias, rutasCuotas, rutasDeudas } from './recursos.js';
+import { rutasCuentas, rutasTarjetas } from './cuentasApi.js';
 
 /** Orígenes permitidos para CORS: APP_ORIGENES (separados por coma). Vacío = ningún origen de navegador (las apps nativas no usan CORS). */
 export function parsearOrigenes(valor) {
@@ -29,7 +30,7 @@ export function crearRouterApi({ env = process.env, deps }) {
   // 2. CORS restringido a la lista de APP_ORIGENES
   router.use(cors({
     origin: (origen, cb) => cb(null, !origen || origenes.includes(origen)),
-    methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Authorization', 'Content-Type'],
     maxAge: 600
   }));
@@ -54,6 +55,7 @@ export function crearRouterApi({ env = process.env, deps }) {
   protegido.use('/deudas', rutasDeudas());
   protegido.use('/categorias', rutasCategorias());
   protegido.use('/cuentas', rutasCuentas());
+  protegido.use('/tarjetas', rutasTarjetas());
   protegido.use('/sistema', rutasSistema(deps));
   router.use(protegido);
 

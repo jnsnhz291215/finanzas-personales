@@ -32,8 +32,12 @@ CREATE TABLE IF NOT EXISTS cuentas (
   activa BOOLEAN DEFAULT TRUE,
   predeterminada BOOLEAN NOT NULL DEFAULT FALSE,
   notas TEXT,
+  nombre_mostrar VARCHAR(150) NULL,
+  origen VARCHAR(12) NOT NULL DEFAULT 'manual',
+  cuenta_vinculada_id INT NULL,
   creado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-  actualizado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+  actualizado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_cuenta_vinculada FOREIGN KEY (cuenta_vinculada_id) REFERENCES cuentas(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Tabla de Categorías

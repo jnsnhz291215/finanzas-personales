@@ -369,3 +369,131 @@ class Tokens {
 
   factory Tokens.fromJson(Map<String, dynamic> j) => Tokens(acceso: '${j['access_token']}', refresco: '${j['refresh_token']}');
 }
+
+// ---------------------------------------------------------------------------
+// Cuentas y tarjetas
+// ---------------------------------------------------------------------------
+
+const tiposDeCuenta = {
+  'cuenta_corriente': 'Cuenta corriente',
+  'cuenta_vista': 'Cuenta vista',
+  'cuenta_ahorro': 'Cuenta de ahorro',
+};
+
+const tiposDeTarjeta = {
+  'tarjeta_credito': 'Tarjeta de crédito',
+  'tarjeta_debito': 'Tarjeta de débito',
+};
+
+String etiquetaDeTipo(String? tipo) => tiposDeCuenta[tipo] ?? tiposDeTarjeta[tipo] ?? (tipo == 'efectivo' ? 'Efectivo' : (tipo ?? ''));
+
+/// Una cuenta o una tarjeta de GET /cuentas. Una tarjeta puede estar sola o vinculada a una cuenta; una cuenta trae sus tarjetas en [tarjetas].
+class CuentaItem {
+  const CuentaItem({
+    required this.id,
+    required this.nombre,
+    required this.nombreReal,
+    required this.tipo,
+    required this.esTarjeta,
+    required this.origen,
+    this.nombreMostrar,
+    this.banco,
+    this.titular,
+    this.ultimos4,
+    this.activa = true,
+    this.cuentaVinculadaId,
+    this.cuentaVinculadaNombre,
+    this.sugeridaCuentaId,
+    this.sugeridaCuentaNombre,
+    this.movimientos = 0,
+    this.tarjetas = const [],
+  });
+
+  final int id;
+
+  /// El nombre con que se muestra (el de mostrar si lo hay).
+  final String nombre;
+  final String nombreReal;
+  final String? nombreMostrar;
+  final String tipo;
+  final bool esTarjeta;
+
+  /// 'manual' (la creaste tú) o 'automatico' (la creó una cartola).
+  final String origen;
+  final String? banco;
+  final String? titular;
+  final String? ultimos4;
+  final bool activa;
+  final int? cuentaVinculadaId;
+  final String? cuentaVinculadaNombre;
+
+  /// Una cuenta que parece ser la de esta tarjeta (nunca se vincula sola).
+  final int? sugeridaCuentaId;
+  final String? sugeridaCuentaNombre;
+  final int movimientos;
+  final List<CuentaItem> tarjetas;
+
+  bool get esAutomatica => origen == 'automatico';
+
+  String get etiqueta => ultimos4 == null ? nombre : '$nombre ····$ultimos4';
+
+  factory CuentaItem.fromJson(Map<String, dynamic> j) {
+    final vinculada = j['cuenta_vinculada'] is Map ? Map<String, dynamic>.from(j['cuenta_vinculada'] as Map) : null;
+    final sugerida = j['vinculo_sugerido'] is Map ? Map<String, dynamic>.from(j['vinculo_sugerido'] as Map) : null;
+    return CuentaItem(
+      id: _int(j['id']),
+      nombre: _txt(j['nombre']) ?? 'Sin nombre',
+      nombreReal: _txt(j['nombre_real']) ?? _txt(j['nombre']) ?? 'Sin nombre',
+      nombreMostrar: _txt(j['nombre_mostrar']),
+      tipo: _txt(j['tipo']) ?? '',
+      esTarjeta: j['clase'] == 'tarjeta',
+      origen: j['origen'] == 'automatico' ? 'automatico' : 'manual',
+      banco: _txt(j['banco']),
+      titular: _txt(j['titular']),
+      ultimos4: _txt(j['ultimos4']),
+      activa: j['activa'] != false,
+      cuentaVinculadaId: j['cuenta_vinculada_id'] == null ? null : _int(j['cuenta_vinculada_id']),
+      cuentaVinculadaNombre: vinculada == null ? null : _txt(vinculada['nombre']),
+      sugeridaCuentaId: sugerida == null ? null : _int(sugerida['cuenta_id']),
+      sugeridaCuentaNombre: sugerida == null ? null : _txt(sugerida['nombre']),
+      movimientos: _int(j['movimientos']),
+      tarjetas: _lista(j['tarjetas']).map(CuentaItem.fromJson).toList(),
+    );
+  }
+}
+
+/// Lo de un origen: cuentas con sus tarjetas y las tarjetas que no están bajo una cuenta de esta pestaña.
+class GrupoOrigen {
+  const GrupoOrigen({required this.cuentas, required this.sinCuenta});
+
+  final List<CuentaItem> cuentas;
+  final List<CuentaItem> sinCuenta;
+
+  bool get vacio => cuentas.isEmpty && sinCuenta.isEmpty;
+
+  factory GrupoOrigen.fromJson(Object? j) {
+    final m = j is Map ? Map<String, dynamic>.from(j) : <String, dynamic>{};
+    return GrupoOrigen(
+      cuentas: _lista(m['cuentas']).map(CuentaItem.fromJson).toList(),
+      sinCuenta: _lista(m['sin_cuenta']).map(CuentaItem.fromJson).toList(),
+    );
+  }
+}
+
+/// GET /cuentas completo: agrupado por origen y la lista de todas las cuentas (sin tarjetas) para elegir a cuál vincular.
+class CuentasAgrupadas {
+  const CuentasAgrupadas({required this.manual, required this.automatico, required this.cuentasParaVincular});
+
+  final GrupoOrigen manual;
+  final GrupoOrigen automatico;
+  final List<CuentaItem> cuentasParaVincular;
+
+  factory CuentasAgrupadas.fromJson(Map<String, dynamic> j) {
+    final agrupado = j['agrupado'] is Map ? Map<String, dynamic>.from(j['agrupado'] as Map) : <String, dynamic>{};
+    return CuentasAgrupadas(
+      manual: GrupoOrigen.fromJson(agrupado['manual']),
+      automatico: GrupoOrigen.fromJson(agrupado['automatico']),
+      cuentasParaVincular: _lista(j['cuentas']).where((c) => c['clase'] == 'cuenta' && c['tipo'] != 'efectivo').map(CuentaItem.fromJson).toList(),
+    );
+  }
+}

@@ -5,6 +5,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { nombreAutomatico, esNombreSoloDigitos } from './telegram/cuentas.js';
+import { origenInicial } from './origenCuentas.js';
 import { elegirMotor, variablesFaltantesMariaDB, sentenciasDeEsquema } from './motorDB.js';
 
 // Motor de BD según DB_ENGINE ('sqlite' por defecto, 'mariadb' en el servidor)
@@ -305,6 +306,37 @@ if (MOTOR_ELEGIDO === 'mariadb') {
   }
 
   /**
+   * Migración idempotente (MariaDB): «Cuentas y tarjetas». cuentas.origen ('manual' | 'automatico': quién la creó), cuentas.cuenta_vinculada_id (la
+   * cuenta de una tarjeta; una cuenta puede tener varias tarjetas y una tarjeta puede existir sin cuenta) y cuentas.nombre_mostrar (cómo se muestra
+   * en la app; el nombre real no cambia). Las que ya existían: 'automatico' solo si tienen cartolas y un nombre puesto por el sistema (ver origenInicial).
+   * El relleno corre una sola vez, cuando se crea la columna origen.
+   */
+  async function migrarCuentasTarjetas(connection) {
+    const [filas] = await connection.query(
+      `SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'cuentas'`
+    );
+    const columnas = filas.map(f => f.COLUMN_NAME ?? f.column_name);
+    if (!columnas.includes('nombre_mostrar')) await connection.query('ALTER TABLE cuentas ADD COLUMN nombre_mostrar VARCHAR(150) NULL');
+    if (!columnas.includes('cuenta_vinculada_id')) {
+      await connection.query('ALTER TABLE cuentas ADD COLUMN cuenta_vinculada_id INT NULL');
+      await connection.query('ALTER TABLE cuentas ADD CONSTRAINT fk_cuenta_vinculada FOREIGN KEY (cuenta_vinculada_id) REFERENCES cuentas(id) ON DELETE SET NULL');
+    }
+    if (!columnas.includes('origen')) {
+      await connection.query("ALTER TABLE cuentas ADD COLUMN origen VARCHAR(12) NOT NULL DEFAULT 'manual'");
+      const [cuentas] = await connection.query(
+        `SELECT c.id, c.nombre, c.tipo, c.titular, c.ultimos4, c.ultimos4_cuenta,
+                EXISTS (SELECT 1 FROM archivos_importados a WHERE a.cuenta_id = c.id) AS tiene_cartolas
+         FROM cuentas c`
+      );
+      for (const c of cuentas) {
+        if (origenInicial(c, { tieneCartolas: Number(c.tiene_cartolas) === 1 }) === 'automatico') {
+          await connection.query("UPDATE cuentas SET origen = 'automatico' WHERE id = ?", [c.id]);
+        }
+      }
+    }
+  }
+
+  /**
    * Migración idempotente (MariaDB): a quién se le paga cada gasto fijo (gastos_fijos.destinatario y destinatario_id, este
    * último el enlace con destinatarios_transferencia si existe) y movimientos.gasto_fijo_id, la transferencia marcada como el
    * pago de un gasto fijo (para no contarla otra vez en el plan).
@@ -529,6 +561,7 @@ if (MOTOR_ELEGIDO === 'mariadb') {
         await migrarCuotasYDeudas(connection);
         await migrarGastoFijoDestinatario(connection);
         await migrarEdicionCuentas(connection);
+        await migrarCuentasTarjetas(connection);
         await asegurarClaveCompraCuota(connection);
         
         const [usuarios] = await connection.query('SELECT * FROM usuario LIMIT 1');

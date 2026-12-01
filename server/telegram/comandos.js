@@ -41,7 +41,7 @@ export const COMANDOS = [
   { seccion: 'Cuotas y fijos', nombre: 'fijos', ejemplo: '/fijos', descripcion: 'Ver tus gastos fijos, editarlos o desactivarlos' },
 
   // Cuentas y datos
-  { seccion: 'Cuentas y datos', nombre: 'cuentas', alias: ['datosguardados'], ejemplo: '/cuentas', descripcion: 'Tus cuentas con vínculos, titulares, cuotas y totales', menu: 3, menuDescripcion: 'Mis cuentas, vínculos y datos guardados' },
+  { seccion: 'Cuentas y datos', nombre: 'cuentas', alias: ['datosguardados'], ejemplo: '/cuentas', descripcion: 'Tus cuentas y tarjetas agrupadas por origen (manual y automático): vincula o desvincula una tarjeta con los botones; «Ver detalle completo» muestra titulares, cuotas y totales', menu: 3, menuDescripcion: 'Mis cuentas y tarjetas' },
   { seccion: 'Cuentas y datos', nombre: 'estadocuenta', alias: ['cartolas', 'historial'], uso: '[últimos 4 dígitos o titular]', ejemplo: '/estadocuenta 8263', descripcion: 'Revisar tus estados de cuenta guardados por año y mes, y descargar la cartola' },
   { seccion: 'Cuentas y datos', nombre: 'resetcuenta', alias: ['limpiarcuenta'], uso: '[últimos 4 dígitos] [mes 1 | enero 2026 | mes 1 a 3]', ejemplo: '/resetcuenta 8263 mes 1', descripcion: 'Borrar las importaciones (o todo) de una cuenta, o solo de un mes o rango, con respaldo y Deshacer' },
   { seccion: 'Cuentas y datos', nombre: 'savecard', alias: ['nuevacuenta'], uso: '<descripción>', ejemplo: '/savecard tarjeta débito FAN banco de chile terminada en 1234', descripcion: 'Crear una cuenta o tarjeta (con los últimos 4 dígitos)' },

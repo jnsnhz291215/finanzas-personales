@@ -4,6 +4,7 @@ import dotenv from 'dotenv';
 import { fileURLToPath } from 'url';
 import path from 'path';
 import { nombreAutomatico, esNombreSoloDigitos } from './telegram/cuentas.js';
+import { origenInicial } from './origenCuentas.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -149,6 +150,9 @@ export async function inicializarDB() {
     // Migración: cuenta predeterminada y nombres que eran solo dígitos
     migrarEdicionCuentas(database);
 
+    // Migración: cuentas y tarjetas (origen, cuenta vinculada y nombre para mostrar)
+    migrarCuentasTarjetas(database);
+
     // Insertar categorías por defecto
     const categorias = [
       ['Supermercado', '#10B981', 'fa-shopping-cart'],
@@ -194,6 +198,7 @@ const TIPOS_CUENTA_SQL = "'cuenta_corriente', 'cuenta_vista', 'cuenta_ahorro', '
 const COLUMNAS_CUENTAS = [
   'id', 'nombre', 'tipo', 'banco', 'numero_cuenta', 'cupo_total', 'dia_facturacion',
   'dia_vencimiento', 'activa', 'notas', 'creado_en', 'actualizado_en', 'ultimos4', 'titular', 'ultimos4_cuenta'
+  // (origen, cuenta_vinculada_id y nombre_mostrar se agregan después, con migrarCuentasTarjetas)
 ];
 
 /**
@@ -487,6 +492,30 @@ function migrarEdicionCuentas(database) {
   const renombrar = database.prepare('UPDATE cuentas SET nombre = ? WHERE id = ?');
   for (const c of cuentas.filter(x => esNombreSoloDigitos(x.nombre))) {
     renombrar.run(nombreAutomatico({ tipo: c.tipo, titular: c.titular, ultimos4: c.ultimos4, ultimos4Cuenta: c.ultimos4_cuenta }), c.id);
+  }
+}
+
+/**
+ * Migración idempotente (SQLite): «Cuentas y tarjetas». cuentas.origen ('manual' | 'automatico': quién la creó), cuentas.cuenta_vinculada_id (la cuenta
+ * de una tarjeta; una cuenta puede tener varias tarjetas y una tarjeta puede existir sin cuenta) y cuentas.nombre_mostrar (cómo se muestra en la app;
+ * el nombre real no cambia). Las que ya existían: 'automatico' solo si tienen cartolas y un nombre puesto por el sistema (ver origenInicial). El
+ * relleno corre una sola vez, cuando se crea la columna origen.
+ */
+function migrarCuentasTarjetas(database) {
+  const columnas = database.prepare('PRAGMA table_info(cuentas)').all().map(c => c.name);
+  if (!columnas.includes('nombre_mostrar')) database.exec('ALTER TABLE cuentas ADD COLUMN nombre_mostrar TEXT');
+  if (!columnas.includes('cuenta_vinculada_id')) database.exec('ALTER TABLE cuentas ADD COLUMN cuenta_vinculada_id INTEGER REFERENCES cuentas(id) ON DELETE SET NULL');
+  if (!columnas.includes('origen')) {
+    database.exec("ALTER TABLE cuentas ADD COLUMN origen TEXT NOT NULL DEFAULT 'manual'");
+    const cuentas = database.prepare(
+      `SELECT c.id, c.nombre, c.tipo, c.titular, c.ultimos4, c.ultimos4_cuenta,
+              EXISTS (SELECT 1 FROM archivos_importados a WHERE a.cuenta_id = c.id) AS tiene_cartolas
+       FROM cuentas c`
+    ).all();
+    const marcar = database.prepare("UPDATE cuentas SET origen = 'automatico' WHERE id = ?");
+    for (const c of cuentas) {
+      if (origenInicial(c, { tieneCartolas: Number(c.tiene_cartolas) === 1 }) === 'automatico') marcar.run(c.id);
+    }
   }
 }
 

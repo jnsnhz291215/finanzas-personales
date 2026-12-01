@@ -29,6 +29,7 @@ import { formatearFechaCL } from './fechas.js';
 import { buscarCuentaPorTexto } from './intenciones.js';
 import { leerContextoCartola, contextoUtil, cruzarContextoConCuentas, VENTANA_CONTEXTO_MS } from './contextoCartola.js';
 import { TIPO_DB, nombreAutomatico } from './cuentas.js';
+import { reutilizarOCrearAutomatica, esTarjeta } from '../cuentasTarjetas.js';
 
 // Tiempo que se recuerda una importación pendiente en memoria (el archivo en tmp/ dura 24 horas)
 const ESPERA_MS = 2 * 60 * 60 * 1000;
@@ -103,6 +104,22 @@ export function candidatoVinculo(ultimos4, cuenta, cuentas) {
     if (u.tipo !== 'cuenta' || u.digitos === cuenta.ultimos4_cuenta) continue;
     if (cuentas.some(c => c.id !== cuenta.id && (c.ultimos4 === u.digitos || c.ultimos4_cuenta === u.digitos))) continue;
     return { digitos: u.digitos, tipo: 'cuenta', reemplaza: cuenta.ultimos4_cuenta };
+  }
+  return null;
+}
+
+/**
+ * La cartola de una tarjeta trae el número de la cuenta asociada y esa cuenta ya existe, pero la tarjeta no está vinculada a ninguna: { cuenta, digitos }
+ * para SUGERIR el vínculo. Nunca se aplica solo. Solo si los dígitos calzan con una única cuenta (que no sea tarjeta).
+ */
+export function sugerenciaVinculoCartola(ultimos4, tarjeta, cuentas) {
+  if (!tarjeta || !esTarjeta(tarjeta.tipo) || tarjeta.cuenta_vinculada_id) return null;
+  const banco = String(tarjeta.banco ?? '').trim().toLowerCase();
+  for (const u of ultimos4 ?? []) {
+    if (u.tipo !== 'cuenta') continue;
+    const candidatas = (cuentas ?? []).filter(c => !esTarjeta(c.tipo) && c.ultimos4_cuenta === u.digitos
+      && (!banco || !c.banco || String(c.banco).trim().toLowerCase() === banco));
+    if (candidatas.length === 1) return { cuenta: candidatas[0], digitos: u.digitos };
   }
   return null;
 }
@@ -566,6 +583,19 @@ export function crearCartolas(ctx) {
       if (candidato) await preguntarGuardarDigitos(chatId, cuenta, candidato);
     }
 
+    // La cartola de una tarjeta trae la cuenta asociada y esa cuenta ya existe: se sugiere vincularlas (nunca se vinculan solas)
+    const sugeridas = new Set();
+    for (const item of validos) {
+      const tarjeta = item.cuentaSugerida;
+      const sugerencia = tarjeta ? sugerenciaVinculoCartola(item.ultimos4, tarjeta, cuentas) : null;
+      if (!sugerencia || sugeridas.has(tarjeta.id)) continue;
+      sugeridas.add(tarjeta.id);
+      await enviar(chatId,
+        `La cartola de <b>${esc(tarjeta.nombre)}</b> trae la cuenta terminada en ****${esc(sugerencia.digitos)}, que parece ser <b>${esc(sugerencia.cuenta.nombre)}</b>. ` +
+        'No las vinculé: si quieres, hazlo con /cuentas (botón Vincular).'
+      );
+    }
+
     // Cartolas de la tarjeta de otra persona (por ejemplo la tía Valeska): flujo propio, sin importarlas
     // como gastos de Juan (loteTerceros.js). Las demás siguen el flujo de siempre.
     let propios = validos;
@@ -679,10 +709,23 @@ export function crearCartolas(ctx) {
       ultimos4Cuenta: esTarjeta ? null : c.digitos
     };
     datos.nombre = nombreAutomatico({ tipo, titular: datos.titular, ultimos4: datos.ultimos4, ultimos4Cuenta: datos.ultimos4Cuenta });
-    const id = await ctx.crearCuenta(datos);
+    // Primero se busca una cuenta o tarjeta que ya exista (manual o automática) con el mismo banco, tipo y últimos 4; solo si no hay se crea una
+    // nueva, marcada como automática
+    const r = await reutilizarOCrearAutomatica({
+      nombre: datos.nombre, tipo: TIPO_DB[tipo], banco: datos.banco, ultimos4: c.digitos ?? null, titular: datos.titular
+    });
+    if (!r.creada) {
+      const e = r.cuenta;
+      const cuenta = {
+        id: Number(r.id), nombre: e.nombre, banco: e.banco, tipo: e.tipo, titular: e.titular, ultimos4: e.ultimos4, ultimos4_cuenta: e.ultimos4_cuenta,
+        cuenta_vinculada_id: e.cuenta_vinculada_id ?? null, origen: e.origen, reutilizada: true
+      };
+      if (!cuentas.some(x => Number(x.id) === cuenta.id)) cuentas.push(cuenta);
+      return cuenta;
+    }
     const cuenta = {
-      id: Number(id), nombre: datos.nombre, banco: datos.banco, tipo: TIPO_DB[tipo], titular: datos.titular,
-      ultimos4: datos.ultimos4, ultimos4_cuenta: datos.ultimos4Cuenta
+      id: Number(r.id), nombre: datos.nombre, banco: datos.banco, tipo: TIPO_DB[tipo], titular: datos.titular,
+      ultimos4: datos.ultimos4, ultimos4_cuenta: datos.ultimos4Cuenta, cuenta_vinculada_id: null, origen: 'automatico'
     };
     cuentas.push(cuenta);
     return cuenta;
@@ -722,7 +765,9 @@ export function crearCartolas(ctx) {
       } else if (accion === 'n') {
         const cuenta = await crearCuentaDeContexto(item, cuentas);
         fijarCuentaDeContexto(item, cuenta, 'texto');
-        cierre = `Creé la cuenta <b>${esc(cuenta.nombre)}</b>${cuenta.titular ? ` (titular ${esc(cuenta.titular)})` : ''}.`;
+        cierre = cuenta.reutilizada
+          ? `Ya tenías <b>${esc(cuenta.nombre)}</b> con esos datos: la usé en vez de crear otra.`
+          : `Creé la cuenta <b>${esc(cuenta.nombre)}</b>${cuenta.titular ? ` (titular ${esc(cuenta.titular)})` : ''}.`;
       } else if (accion === 'h') {
         const cuenta = cruce.cuenta;
         const guardado = await fijarTitular(cuenta.id, item.contexto.titular);

@@ -10,7 +10,7 @@
 
 import express from 'express';
 import { ruta, errorDeSolicitud } from './errores.js';
-import { enmascararTexto, cuentaPublica, ultimos4De } from './mascara.js';
+import { enmascararTexto, cuentaPublica } from './mascara.js';
 import { fechaHoySantiago } from '../telegram/fechas.js';
 import { totalesDelMes, rangoDelMes } from '../resumenMes.js';
 import { gastosDelMes, listarCategorias, categoriaPorReglas } from '../gestion.js';
@@ -236,25 +236,6 @@ function rutasResumen() {
 // Cuentas
 // ---------------------------------------------------------------------------
 
-function rutasCuentas() {
-  const router = express.Router();
-  // Las cuentas activas: id, nombre, tipo y, si es una tarjeta, solo sus últimos 4 dígitos
-  router.get('/', ruta(async (_req, res) => {
-    const query = await consulta();
-    const [filas] = await query('SELECT id, nombre, tipo, ultimos4, predeterminada FROM cuentas WHERE activa = 1 ORDER BY nombre');
-    res.json({
-      cuentas: filas.map(c => ({
-        id: Number(c.id),
-        nombre: enmascararTexto(c.nombre),
-        tipo: c.tipo,
-        ultimos4: String(c.tipo).startsWith('tarjeta') ? ultimos4De(c.ultimos4) : null,
-        predeterminada: Number(c.predeterminada) === 1
-      }))
-    });
-  }));
-  return router;
-}
-
 // ---------------------------------------------------------------------------
 // Categorías
 // ---------------------------------------------------------------------------
@@ -421,4 +402,4 @@ function rutasDeudas() {
   return router;
 }
 
-export { rutasMovimientos, rutasResumen, rutasCategorias, rutasCuotas, rutasDeudas, rutasCuentas };
+export { rutasMovimientos, rutasResumen, rutasCategorias, rutasCuotas, rutasDeudas };

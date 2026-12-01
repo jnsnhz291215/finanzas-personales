@@ -36,6 +36,7 @@ import { crearRegistros } from './registrosBot.js';
 import { crearReset } from './resetBot.js';
 import { crearStatus } from './statusBot.js';
 import { crearVistaCuentas } from './vistaCuentasBot.js';
+import { crearCuentasTarjetas } from './cuentasTarjetasBot.js';
 import { crearEstadoCuenta } from './estadoCuentaBot.js';
 import { crearResetCuenta } from './resetCuentaBot.js';
 import { crearBotonesTemporales } from './botonesTemporales.js';
@@ -127,6 +128,8 @@ let reset = null;
 let status = null;
 // Vista de cuentas con vínculos, /cuentas (vistaCuentasBot.js); se crea al iniciar el bot
 let vistaCuentas = null;
+// /cuentas agrupado por origen, con vincular y desvincular tarjetas (cuentasTarjetasBot.js); se crea al iniciar el bot
+let cuentasTarjetas = null;
 // Estados de cuenta guardados, /estadocuenta (estadoCuentaBot.js); se crea al iniciar el bot
 let estadoCuenta = null;
 // Borrar los datos de una cuenta (o de un período), /resetcuenta (resetCuentaBot.js); se crea al iniciar el bot
@@ -395,7 +398,6 @@ export async function iniciarBot() {
       formatearMonto,
       vincularRegistro: vincularMensajes,
       ofrecerPagoPorCartola: (chatId, movimiento) => cuotas.ofrecerPagoPorCartola(chatId, movimiento),
-      crearCuenta: guardarCuenta,
       // Una cartola que no se pudo leer no tiene cuenta: queda en sin-cuenta/<año>/<mes>/
       guardarNoLeido: (nombre, buffer) =>
         guardarEnCuenta({ cuenta: null, clase: 'cartola', fecha: fechaHoySantiago(), nombreOriginal: nombre, buffer })
@@ -416,6 +418,11 @@ export async function iniciarBot() {
 
     reset = crearReset({ bot, enviar, editar, responderCallback, esc, esChatAutorizado, botonesTemporales });
     reset.configurarComandos();
+
+    cuentasTarjetas = crearCuentasTarjetas({
+      enviar, editar, responderCallback, esc, esChatAutorizado,
+      verDetalle: (chatId) => vistaCuentas.responder(chatId)
+    });
 
     // Cuenta por defecto al registrar un gasto: la última usada o, si no hay, la primera que no es crédito
     vistaCuentas = crearVistaCuentas({
@@ -1096,6 +1103,11 @@ function configurarManejadores() {
 
     // Botones de /estadocuenta (cuenta, año, mes y descarga de la cartola)
     if (estadoCuenta && await estadoCuenta.manejarCallback(cb, chatId, data)) {
+      return;
+    }
+
+    // Botones de /cuentas: vincular y desvincular tarjetas
+    if (cuentasTarjetas && await cuentasTarjetas.manejarCallback(cb, chatId, data)) {
       return;
     }
 
@@ -2143,8 +2155,9 @@ function pedirConfirmacionBorrarCuenta(chatId, cuenta) {
 
 /** Lista de cuentas activas numeradas (/cuentas y "qué cuentas tengo") */
 async function enviarCuentas(chatId) {
-  // Vista completa: cuentas con vínculos, cuotas, categorías y totales (vistaCuentasBot.js)
-  await vistaCuentas.responder(chatId);
+  // Cuentas y tarjetas agrupadas por origen, con vincular y desvincular (cuentasTarjetasBot.js); el botón «Ver detalle completo» abre la vista de
+  // siempre: cuentas con vínculos, cuotas, categorías y totales (vistaCuentasBot.js)
+  await cuentasTarjetas.responder(chatId);
 }
 
 // Cuentas ya existentes a las que se les ofrece cambiar el titular: clave -> { cuentaId, nombre, titular }

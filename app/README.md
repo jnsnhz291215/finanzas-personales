@@ -7,7 +7,8 @@ App de Finanzas para web (PWA instalable), y lista para compilar a Android, macO
 - Estado con Riverpod, navegación con go_router, cliente HTTP con Dio, tokens en `flutter_secure_storage`, montos en CLP (`intl`, `es_CL`) e iconos de
   Font Awesome.
 - Pantallas: login (código por Telegram), resumen del mes, movimientos (scroll infinito, filtros, alta y borrado), cuotas (con nombre mostrado y grupos),
-  deudas (te deben / debes, con abonos) y ajustes (cerrar sesión y versión).
+  deudas (te deben / debes, con abonos), cuentas y tarjetas (pestañas Manual y Automático, con alta, edición, vínculos y desactivación) y ajustes
+  (cerrar sesión, versión y la zona peligrosa para borrar todos los datos).
 
 ## Requisitos
 
@@ -85,7 +86,7 @@ lib/
   main.dart, router.dart, tema.dart, config.dart, formato.dart
   api/       cliente HTTP (interceptor con refresco de token), errores { paso, causa }, modelos y repositorio
   estado/    proveedores de Riverpod (sesión, mes, movimientos con paginación, cuotas, deudas)
-  pantallas/ login, resumen, movimientos (+ formulario), cuotas, deudas, ajustes y «no configurada»
+  pantallas/ login, resumen, movimientos (+ formulario), cuotas, deudas, cuentas y tarjetas, ajustes (+ borrado total) y «no configurada»
   ui/        shell responsive y widgets comunes
 ```
 

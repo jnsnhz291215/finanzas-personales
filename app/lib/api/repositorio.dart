@@ -129,7 +129,34 @@ class Repositorio {
     });
   }
 
-  /// Las cuentas activas (GET /cuentas): id, nombre, tipo y, si es una tarjeta, solo sus últimos 4 dígitos.
+  // Cuentas y tarjetas
+  /// Las cuentas y tarjetas activas agrupadas por origen (manual y automático), cada tarjeta bajo su cuenta.
+  Future<CuentasAgrupadas> cuentasAgrupadas() async => CuentasAgrupadas.fromJson(await _api.get('/cuentas'));
+
+  /// Alta manual de una cuenta o una tarjeta. [datos]: nombre, tipo, banco, titular, ultimos4, nombre_mostrar y, en una tarjeta, cuenta_id.
+  Future<void> crearCuentaOTarjeta({required bool tarjeta, required Map<String, dynamic> datos}) async {
+    await _api.post(tarjeta ? '/tarjetas' : '/cuentas', cuerpo: datos);
+  }
+
+  Future<void> editarCuentaOTarjeta(CuentaItem item, Map<String, dynamic> cambios) async {
+    await _api.patch('${item.esTarjeta ? '/tarjetas' : '/cuentas'}/${item.id}', cuerpo: cambios);
+  }
+
+  /// Desactiva si tiene movimientos o datos que dependen de ella y la elimina si no. Devuelve 'desactivada' o 'eliminada'.
+  Future<String> borrarCuentaOTarjeta(CuentaItem item) async {
+    final j = await _api.delete('${item.esTarjeta ? '/tarjetas' : '/cuentas'}/${item.id}');
+    return '${j['accion'] ?? ''}';
+  }
+
+  Future<void> vincularTarjeta(int tarjetaId, int cuentaId) async {
+    await _api.post('/tarjetas/$tarjetaId/vincular', cuerpo: {'cuenta_id': cuentaId});
+  }
+
+  Future<void> desvincularTarjeta(int tarjetaId) async {
+    await _api.delete('/tarjetas/$tarjetaId/vincular');
+  }
+
+  /// Las cuentas activas (GET /cuentas): id, nombre, tipo y sus últimos 4 dígitos.
   Future<List<Cuenta>> cuentas() async {
     final j = await _api.get('/cuentas');
     final lista = j['cuentas'];

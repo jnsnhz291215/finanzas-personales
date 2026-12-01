@@ -48,6 +48,7 @@ import {
   claveCuotaDeLote
 } from './terceros.js';
 import { registrarCargosVistos, posicionesRepetidas } from '../cargosCartola.js';
+import { reutilizarOCrearAutomatica } from '../cuentasTarjetas.js';
 import { fechaHoySantiago, formatearFechaCL } from './fechas.js';
 
 const ESPERA_CARTOLA_SOLO_FOTO_MS = 25 * 1000;
@@ -257,13 +258,15 @@ export function crearLoteTerceros(ctx) {
   /** Crea la cuenta de la tarjeta ajena (crédito, con el titular) y sigue con la cartola */
   async function crearCuentaYSeguir(chatId, pregunta) {
     const { item, compra } = pregunta;
-    const query = await consulta();
     const digitos = (item.ultimos4 ?? []).find(u => u.tipo === 'tarjeta')?.digitos ?? null;
-    const [r] = await query(
-      `INSERT INTO cuentas (nombre, tipo, banco, ultimos4, titular) VALUES (?, 'tarjeta_credito', ?, ?, ?)`,
-      [`Tarjeta de ${compra.acreedor}`.slice(0, 150), item.banco ?? null, digitos, compra.acreedor]
-    );
-    const cuenta = { id: Number(r.insertId), nombre: `Tarjeta de ${compra.acreedor}`, titular: compra.acreedor, tipo: 'tarjeta_credito', ultimos4: digitos };
+    // Si ya existe una tarjeta con el mismo banco y últimos 4 (manual o automática) se reutiliza; si no, se crea una automática
+    const r = await reutilizarOCrearAutomatica({
+      nombre: `Tarjeta de ${compra.acreedor}`.slice(0, 150), tipo: 'tarjeta_credito', banco: item.banco ?? null, ultimos4: digitos, titular: compra.acreedor
+    });
+    const e = r.cuenta;
+    const cuenta = e
+      ? { id: r.id, nombre: e.nombre, titular: e.titular ?? compra.acreedor, tipo: e.tipo, ultimos4: e.ultimos4, cuenta_vinculada_id: e.cuenta_vinculada_id ?? null }
+      : { id: r.id, nombre: `Tarjeta de ${compra.acreedor}`, titular: compra.acreedor, tipo: 'tarjeta_credito', ultimos4: digitos };
     await iniciarSeleccion(chatId, item, cuenta, compra, compra.acreedor);
   }
 

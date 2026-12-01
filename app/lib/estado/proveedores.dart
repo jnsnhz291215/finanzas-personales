@@ -97,6 +97,8 @@ final categoriasProvider = FutureProvider.autoDispose<List<Categoria>>((ref) => 
 
 final cuentasProvider = FutureProvider.autoDispose<List<Cuenta>>((ref) => ref.watch(repositorioProvider).cuentas());
 
+final cuentasAgrupadasProvider = FutureProvider.autoDispose<CuentasAgrupadas>((ref) => ref.watch(repositorioProvider).cuentasAgrupadas());
+
 final cuotasProvider = FutureProvider.autoDispose<Cuotas>((ref) => ref.watch(repositorioProvider).cuotas());
 
 final deudasProvider = FutureProvider.autoDispose<Deudas>((ref) => ref.watch(repositorioProvider).deudas());

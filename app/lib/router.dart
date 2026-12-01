@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'config.dart';
 import 'estado/proveedores.dart';
 import 'pantallas/ajustes.dart';
+import 'pantallas/cuentas_tarjetas.dart';
 import 'pantallas/cuotas.dart';
 import 'pantallas/deudas.dart';
 import 'pantallas/login.dart';
@@ -47,6 +48,7 @@ final routerProvider = Provider<GoRouter>((ref) {
           StatefulShellBranch(routes: [GoRoute(path: '/movimientos', builder: (_, _) => const PantallaMovimientos())]),
           StatefulShellBranch(routes: [GoRoute(path: '/cuotas', builder: (_, _) => const PantallaCuotas())]),
           StatefulShellBranch(routes: [GoRoute(path: '/deudas', builder: (_, _) => const PantallaDeudas())]),
+          StatefulShellBranch(routes: [GoRoute(path: '/cuentas', builder: (_, _) => const PantallaCuentasTarjetas())]),
           StatefulShellBranch(routes: [GoRoute(path: '/ajustes', builder: (_, _) => const PantallaAjustes())]),
         ],
       ),

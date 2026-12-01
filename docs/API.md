@@ -203,17 +203,28 @@ Primero lo que te deben (`te_deben`: préstamos que hiciste) y después lo que d
 
 ### `GET /api/v1/cuentas`
 
-Las cuentas activas: id, nombre, tipo y, solo si es una tarjeta, sus últimos 4 dígitos. `predeterminada` es la cuenta que se usa por defecto al registrar un gasto.
+Las cuentas y tarjetas activas, de dos formas a la vez: `cuentas` (la lista plana, para selectores) y `agrupado` (por origen, cada tarjeta bajo su cuenta). Ver [Cuentas y tarjetas](#cuentas-y-tarjetas) para el modelo. `?incluir_inactivas=1` suma las desactivadas.
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" http://192.168.0.10:3010/api/v1/cuentas
 ```
 ```json
-{ "cuentas": [
-  { "id": 2, "nombre": "Cuenta RUT", "tipo": "cuenta_vista", "ultimos4": null, "predeterminada": false },
-  { "id": 1, "nombre": "Visa Valeska", "tipo": "tarjeta_credito", "ultimos4": "8263", "predeterminada": false }
-] }
+{
+  "cuentas": [
+    { "id": 2, "nombre": "Cuenta RUT", "nombre_real": "Cuenta RUT", "nombre_mostrar": null, "tipo": "cuenta_vista", "clase": "cuenta", "banco": "Banco de Chile", "titular": null,
+      "ultimos4": "4321", "origen": "manual", "activa": true, "predeterminada": false, "cuenta_vinculada_id": null, "movimientos": 12 },
+    { "id": 1, "nombre": "Crédito Valeska ****8263", "nombre_real": "Crédito Valeska ****8263", "nombre_mostrar": null, "tipo": "tarjeta_credito", "clase": "tarjeta",
+      "banco": "Banco de Chile", "titular": "Valeska", "ultimos4": "8263", "origen": "automatico", "activa": true, "predeterminada": false, "cuenta_vinculada_id": null,
+      "movimientos": 31, "cuenta_vinculada": null, "vinculo_sugerido": null }
+  ],
+  "agrupado": {
+    "manual": { "cuentas": [{ "id": 2, "nombre": "Cuenta RUT", "tarjetas": [] }], "sin_cuenta": [] },
+    "automatico": { "cuentas": [], "sin_cuenta": [{ "id": 1, "nombre": "Crédito Valeska ****8263" }] }
+  }
+}
 ```
+
+(Los ejemplos abrevian los campos repetidos de cada elemento.) `predeterminada` es la cuenta que se usa por defecto al registrar un gasto.
 
 ### `GET /api/v1/categorias`
 
@@ -275,6 +286,56 @@ curl -X POST http://192.168.0.10:3010/api/v1/deudas/1/abonos -H "Authorization: 
 ```
 
 Errores típicos: `404` si la deuda, la cuenta o la transferencia no existen, `409` si la deuda está cerrada o esa transferencia ya está abonada, `400` si falta `cuenta_id` con `crear_transferencia`.
+
+## Cuentas y tarjetas
+
+Todo vive en una sola tabla. Una **tarjeta** es de tipo `tarjeta_credito` o `tarjeta_debito`; una **cuenta**, de `cuenta_corriente`, `cuenta_vista`, `cuenta_ahorro` (o `efectivo`, que no se crea ni se borra). Una tarjeta puede existir **sola** o estar **vinculada a una cuenta** (`cuenta_vinculada_id`); una cuenta puede tener **varias tarjetas**.
+
+- **`origen`**: `manual` (la creaste tú con `/savecard`, la app o la API) o `automatico` (la creó el procesamiento de una cartola). Las que ya existían al agregar esta columna quedaron `automatico` solo si tienen cartolas importadas **y** un nombre puesto por el sistema («Crédito Valeska ****8263» o «Tarjeta de …»); el resto, `manual`.
+- **Cartolas**: antes de crear nada buscan una cuenta o tarjeta existente (manual o automática) con el mismo **banco, tipo y últimos 4** y la reutilizan; solo si no existe crean una `automatico`. Si la cartola de una tarjeta trae el número de una cuenta que ya existe, el bot **sugiere** vincularlas (nunca las vincula solo).
+- **Últimos 4**: siempre solo los 4 últimos dígitos (`ultimos4`, tanto para tarjetas como para cuentas); un número más largo se rechaza.
+- **Nombres**: `nombre` es el que se muestra (el de `nombre_mostrar` si lo hay) y `nombre_real` el guardado. En una **automática**, mandar `nombre` cambia solo `nombre_mostrar` (el real sigue siendo el que puso la cartola).
+- **Automáticas**: se pueden renombrar, cambiar de titular, vincular y desactivar, pero **no** cambiar `banco`, `tipo` ni `ultimos4` (`409`).
+
+### `POST /api/v1/cuentas` y `POST /api/v1/tarjetas`
+
+Alta manual. Campos: `nombre` y `tipo` (obligatorios; en `/cuentas` uno de los tipos de cuenta y en `/tarjetas`, de tarjeta), `banco`, `titular`, `ultimos4` y `nombre_mostrar` (opcionales) y, solo en tarjetas, `cuenta_id` para vincularla de una vez. `409` si ya existe una con el mismo banco, tipo y últimos 4 (la respuesta no trae la otra, pero su causa dice cuál es).
+
+```bash
+curl -X POST http://192.168.0.10:3010/api/v1/tarjetas -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{ "nombre": "Visa Juan", "tipo": "tarjeta_credito", "banco": "Banco de Chile", "ultimos4": "5678", "cuenta_id": 2 }'
+```
+```json
+{ "tarjeta": { "id": 9, "nombre": "Visa Juan", "clase": "tarjeta", "tipo": "tarjeta_credito", "ultimos4": "5678", "origen": "manual", "activa": true, "cuenta_vinculada_id": 2 } }
+```
+
+Responde `201` con `{ "cuenta": {...} }` o `{ "tarjeta": {...} }`.
+
+### `PATCH /api/v1/cuentas/:id` y `PATCH /api/v1/tarjetas/:id`
+
+Cambia solo lo que mandes: `nombre`, `nombre_mostrar`, `banco`, `tipo` (dentro de su familia: una cuenta no se vuelve tarjeta), `titular`, `ultimos4` y `activa` (`true` reactiva una desactivada). Vacío (`""`) borra `titular`, `banco` o `nombre_mostrar`. Una automática solo acepta `nombre`, `nombre_mostrar`, `titular` y `activa`. Responde `{ "cuenta": {...} }` o `{ "tarjeta": {...} }`.
+
+### `DELETE /api/v1/cuentas/:id` y `DELETE /api/v1/tarjetas/:id`
+
+**Lógico** (`activa = false`) si tiene movimientos o datos que dependen de ella (cartolas, gastos fijos, datos de transferencia); **real** si no tiene nada. Sus tarjetas quedan sin cuenta. La cuenta de efectivo no se borra (`409`).
+
+```json
+{ "ok": true, "id": 9, "accion": "desactivada", "mensaje": "Tiene movimientos o datos que dependen de ella: la desactivé y se conservan" }
+```
+
+`accion` es `desactivada` o `eliminada`.
+
+### `GET /api/v1/tarjetas`
+
+Solo las tarjetas, planas: `{ "tarjetas": [...] }`. Cada una trae `cuenta_vinculada` (`{ id, nombre, origen }` o `null`) y `vinculo_sugerido` (`{ cuenta_id, nombre }` o `null`: una cuenta que parece ser la suya por el número de cuenta que la tarjeta ya conoce; solo es una pista).
+
+### `POST /api/v1/tarjetas/:id/vincular`
+
+Cuerpo `{ "cuenta_id": 2 }`: vincula la tarjeta a esa cuenta (de cualquier origen; reemplaza el vínculo anterior). `400` si el destino es otra tarjeta, `404` si no existe, `409` si la cuenta está desactivada. Responde `{ "tarjeta": {...} }`.
+
+### `DELETE /api/v1/tarjetas/:id/vincular`
+
+Desvincula: la tarjeta queda sola, sin cuenta. Responde `{ "tarjeta": {...} }`.
 
 ## Sistema: borrado total
 
