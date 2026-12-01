@@ -236,6 +236,37 @@ class Repositorio {
     await _api.delete('/tarjetas/$tarjetaId/vincular');
   }
 
+  Future<void> marcarPrincipal(int id) async {
+    await _api.patch('/cuentas/$id', cuerpo: {'es_principal': true});
+  }
+
+  Future<void> desligarTraspaso(int movimientoId) async {
+    await _api.delete('/movimientos/$movimientoId/traspaso');
+  }
+
+  Future<AhorrosVista> ahorros() async => AhorrosVista.fromJson(await _api.get('/ahorros'));
+
+  Future<VistaCaptura> leerCapturaAhorro(ArchivoSubido archivo) async {
+    final form = FormData.fromMap({'archivo': MultipartFile.fromBytes(archivo.bytes, filename: archivo.nombre)});
+    return VistaCaptura.fromJson(await _api.post('/ahorros/capturas', cuerpo: form));
+  }
+
+  Future<void> confirmarCapturaAhorro(ArchivoSubido archivo, {bool crearCuota = false, int? cuotasFaltan}) async {
+    final form = FormData.fromMap({
+      'archivo': MultipartFile.fromBytes(archivo.bytes, filename: archivo.nombre),
+      'confirmar': 'true',
+      if (crearCuota) 'crear_cuota': 'true',
+      if (cuotasFaltan != null) 'cuotas_faltan': '$cuotasFaltan',
+    });
+    await _api.post('/ahorros/capturas', cuerpo: form);
+  }
+
+  Future<void> saldoManualAhorro({required String fecha, required num saldo, String? nota}) async {
+    await _api.post('/ahorros/saldos', cuerpo: {'fecha': fecha, 'saldo': saldo, if (nota != null && nota.isNotEmpty) 'nota': nota});
+  }
+
+  Future<List<int>> bytesCaptura(int cuentaId, int id) => _api.getBytes('/ahorros/$cuentaId/archivo/$id');
+
   /// Las cuentas activas (GET /cuentas): id, nombre, tipo y sus últimos 4 dígitos.
   Future<List<Cuenta>> cuentas() async {
     final j = await _api.get('/cuentas');

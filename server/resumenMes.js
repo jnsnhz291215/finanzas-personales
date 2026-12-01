@@ -3,7 +3,7 @@
  * bot y GET /api/v1/resumen.
  */
 
-import { sqlExcluirInternos } from './tiposMovimiento.js';
+import { sqlContable } from './tiposMovimiento.js';
 
 async function consulta() {
   return (await import('./db.js')).query;
@@ -16,22 +16,39 @@ export function rangoDelMes(anio, mes) {
   return { desde: `${anio}-${mm}-01`, hasta: `${anio}-${mm}-${String(dias).padStart(2, '0')}` };
 }
 
-/** { ingresos, gastos, saldo } del mes */
+/**
+ * { ingresos, gastos, saldo, otros_abonos, cuenta_principal, aviso_principal } del mes.
+ * Con cuenta principal, los ingresos (y el saldo, que sale de ellos) son solo lo que entró en ella. Los abonos al resto
+ * van en otros_abonos. Sin principal se mantiene el cálculo de siempre y se avisa que falta marcarla. Los traspasos no entran.
+ */
 export async function totalesDelMes(anio, mes) {
   const query = await consulta();
   const { desde, hasta } = rangoDelMes(anio, mes);
-  const [filas] = await query(
-    `SELECT tipo, SUM(monto) AS total
-     FROM movimientos
-     WHERE fecha BETWEEN ? AND ? AND ${sqlExcluirInternos()}
-     GROUP BY tipo`,
-    [desde, hasta]
-  );
-  let ingresos = 0;
-  let gastos = 0;
-  for (const f of filas) {
-    if (f.tipo === 'abono') ingresos = Number(f.total) || 0;
-    if (f.tipo === 'cargo') gastos = Number(f.total) || 0;
+  const { cuentaPrincipal } = await import('./cuentasTarjetas.js');
+  const principal = await cuentaPrincipal();
+  const contable = sqlContable();
+  const sumar = async (tipo, cuentaId, distinto = false) => {
+    const filtro = cuentaId ? `AND cuenta_id ${distinto ? '<>' : '='} ?` : '';
+    const [filas] = await query(
+      `SELECT COALESCE(SUM(monto), 0) AS total FROM movimientos WHERE fecha BETWEEN ? AND ? AND tipo = ? AND ${contable} ${filtro}`,
+      cuentaId ? [desde, hasta, tipo, cuentaId] : [desde, hasta, tipo]
+    );
+    return Number(filas[0]?.total) || 0;
+  };
+  if (!principal) {
+    const ingresos = await sumar('abono');
+    const gastos = await sumar('cargo');
+    return {
+      ingresos, gastos, saldo: ingresos - gastos, otros_abonos: null, cuenta_principal: null,
+      aviso_principal: 'Marca tu cuenta principal para calcular tu saldo'
+    };
   }
-  return { ingresos, gastos, saldo: ingresos - gastos };
+  const ingresos = await sumar('abono', principal.id);
+  const gastos = await sumar('cargo');
+  const otros = await sumar('abono', principal.id, true);
+  return {
+    ingresos, gastos, saldo: ingresos - gastos, otros_abonos: otros,
+    cuenta_principal: { id: Number(principal.id), nombre: principal.nombre_mostrar || principal.nombre },
+    aviso_principal: null
+  };
 }

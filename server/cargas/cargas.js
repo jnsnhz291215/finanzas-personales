@@ -83,8 +83,15 @@ export function filaEspera(f) {
     motivo_codigo: f.motivo_codigo ?? null,
     motivo: f.motivo ?? null,
     vence: f.vence ?? null,
+    datos: parseDatos(f.datos),
     pospuesto: Number(f.preguntado) === 1
   };
+}
+
+function parseDatos(valor) {
+  if (!valor) return null;
+  if (typeof valor === 'object') return valor;
+  try { return JSON.parse(valor); } catch { return null; }
 }
 
 // ---------------------------------------------------------------------------
@@ -270,9 +277,19 @@ async function marcar(id, estado, extra = {}) {
   );
 }
 
+export async function guardarDatosEspera(id, datos) {
+  const query = await consulta();
+  await query('UPDATE movimientos_en_espera SET datos = ? WHERE id = ?', [JSON.stringify(datos ?? {}), id]);
+  return obtenerEspera(id);
+}
+
 export async function descartarEspera(id) {
+  const m = await obtenerEspera(id);
+  if (m && ['posible_traspaso', 'traspaso_sin_par'].includes(m.motivo_codigo)) {
+    await (await import('../traspasos.js')).rechazarPregunta(m);
+  }
   await marcar(id, 'descartado');
-  return cerrarSiCompleta((await obtenerEspera(id))?.carga_id);
+  return cerrarSiCompleta(m?.carga_id);
 }
 
 /**
@@ -280,10 +297,24 @@ export async function descartarEspera(id) {
  * pago de esa cuota. Devuelve { ok, movimientoId } o { ok: false, motivo: 'sin_cuenta' | 'duplicada' | 'cuota_no_calza', esperada? }.
  * `forzarCuota` registra la cuota aunque su número no sea el que toca.
  */
-export async function aceptarEspera(id, { forzarCuota = false } = {}) {
+export async function aceptarEspera(id, { forzarCuota = false, cuotasFaltan = null } = {}) {
   const m = await obtenerEspera(id);
   if (!m) return { ok: false, motivo: 'no_existe' };
   if (m.estado === 'aceptado' || m.estado === 'editado') return { ok: true, movimientoId: m.movimiento_id };
+  if (['posible_traspaso', 'traspaso_sin_par'].includes(m.motivo_codigo)) {
+    const r = await (await import('../traspasos.js')).aceptarPregunta(m);
+    if (!r.ok) return r;
+    await marcar(id, 'aceptado', { movimientoId: r.movimientoId });
+    await cerrarSiCompleta(m.carga_id);
+    return { ok: true, movimientoId: r.movimientoId ?? null };
+  }
+  if (['ocr_inseguro', 'cuota_mp'].includes(m.motivo_codigo)) {
+    const r = await (await import('../ahorros.js')).aceptarFilaEnEspera(m, { cuotasFaltan });
+    if (!r.ok) return r;
+    await marcar(id, 'aceptado');
+    await cerrarSiCompleta(m.carga_id);
+    return { ok: true };
+  }
   if (!m.cuenta_id) return { ok: false, motivo: 'sin_cuenta' };
 
   let movimientoId;

@@ -15,6 +15,7 @@ class _Destino {
 const _destinos = [
   _Destino(FontAwesomeIcons.chartPie, 'Resumen'),
   _Destino(FontAwesomeIcons.receipt, 'Movimientos'),
+  _Destino(FontAwesomeIcons.piggyBank, 'Ahorros'),
   _Destino(FontAwesomeIcons.coins, 'Pagos por partes'),
   _Destino(FontAwesomeIcons.handHoldingDollar, 'Deudas'),
   _Destino(FontAwesomeIcons.wallet, 'Cuentas'),

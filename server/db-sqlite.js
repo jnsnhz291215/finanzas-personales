@@ -39,7 +39,7 @@ export async function inicializarDB() {
       CREATE TABLE IF NOT EXISTS cuentas (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         nombre TEXT NOT NULL,
-        tipo TEXT NOT NULL CHECK(tipo IN ('cuenta_corriente', 'cuenta_vista', 'cuenta_ahorro', 'tarjeta_credito', 'tarjeta_debito', 'efectivo')),
+        tipo TEXT NOT NULL CHECK(tipo IN ('cuenta_corriente', 'cuenta_vista', 'cuenta_ahorro', 'tarjeta_credito', 'tarjeta_debito', 'efectivo', 'ahorro')),
         banco TEXT,
         numero_cuenta TEXT,
         cupo_total REAL,
@@ -155,6 +155,14 @@ export async function inicializarDB() {
     // Migración: cuentas y tarjetas (origen, cuenta vinculada y nombre para mostrar)
     migrarCuentasTarjetas(database);
     migrarPagosPorPartes(database);
+    migrarTipoAhorro(database);
+    const { migrarAhorros } = await import('./migracionAhorros.js');
+    await migrarAhorros(async (sql, params = []) => {
+      const sentencia = database.prepare(sql);
+      if (sentencia.reader) return { filas: params.length ? sentencia.all(...params) : sentencia.all() };
+      const r = params.length ? sentencia.run(...params) : sentencia.run();
+      return { filas: [], cambios: r.changes, insertId: Number(r.lastInsertRowid) };
+    }, 'sqlite');
 
     // Insertar categorías por defecto
     const categorias = [
@@ -195,7 +203,7 @@ export async function inicializarDB() {
   }
 }
 
-const TIPOS_CUENTA_SQL = "'cuenta_corriente', 'cuenta_vista', 'cuenta_ahorro', 'tarjeta_credito', 'tarjeta_debito', 'efectivo'";
+const TIPOS_CUENTA_SQL = "'cuenta_corriente', 'cuenta_vista', 'cuenta_ahorro', 'tarjeta_credito', 'tarjeta_debito', 'efectivo', 'ahorro'";
 
 // Columnas conocidas de cuentas (en el orden de la tabla reconstruida)
 const COLUMNAS_CUENTAS = [
@@ -213,6 +221,47 @@ const COLUMNAS_CUENTAS = [
  * llaves foráneas apagadas el DROP no dispara el borrado en cascada de movimientos.
  * Si algo falla: rollback, la tabla queda como estaba y se registra solo el código del error.
  */
+/**
+ * Migración idempotente (SQLite): admite el tipo 'ahorro' (la reserva, distinta de cuenta_ahorro).
+ * Reconstruye la tabla solo si el CHECK todavía no lo incluye, copiando todas las columnas que ya tenga.
+ */
+function migrarTipoAhorro(database) {
+  const fila = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'cuentas'").get();
+  if (!fila?.sql || fila.sql.includes("'ahorro'")) return;
+  const sqlNueva = fila.sql
+    .replace(/CREATE TABLE(?: IF NOT EXISTS)?\s+"?cuentas"?/i, 'CREATE TABLE cuentas_nueva')
+    .replace(/CHECK\s*\(\s*tipo\s+IN\s*\(([^)]*)\)\s*\)/i, (_m, lista) => `CHECK(tipo IN (${lista.trim()}, 'ahorro'))`);
+  if (!sqlNueva.includes('cuentas_nueva') || !sqlNueva.includes("'ahorro'")) {
+    console.error('Migración de tipo ahorro omitida: no pude reescribir el CHECK');
+    return;
+  }
+  const objetos = database.prepare("SELECT sql FROM sqlite_master WHERE tbl_name = 'cuentas' AND type IN ('index', 'trigger') AND sql IS NOT NULL").all().map((o) => o.sql);
+  database.pragma('foreign_keys = OFF');
+  try {
+    const reconstruir = database.transaction(() => {
+      database.exec('DROP TABLE IF EXISTS cuentas_nueva');
+      database.exec(sqlNueva);
+      const actuales = database.prepare('PRAGMA table_info(cuentas)').all().map((c) => c.name);
+      const nuevas = database.prepare('PRAGMA table_info(cuentas_nueva)').all().map((c) => c.name);
+      const comunes = actuales.filter((c) => nuevas.includes(c));
+      const lista = comunes.map((c) => `"${c}"`).join(', ');
+      database.exec(`INSERT INTO cuentas_nueva (${lista}) SELECT ${lista} FROM cuentas`);
+      const antes = database.prepare('SELECT COUNT(*) AS n FROM cuentas').get().n;
+      const despues = database.prepare('SELECT COUNT(*) AS n FROM cuentas_nueva').get().n;
+      if (antes !== despues) throw new Error('la copia de cuentas quedó incompleta');
+      database.exec('DROP TABLE cuentas');
+      database.exec('ALTER TABLE cuentas_nueva RENAME TO cuentas');
+      for (const sql of objetos) database.exec(sql);
+      if (database.prepare('PRAGMA foreign_key_check').all().length > 0) throw new Error('foreign_key_check encontró referencias rotas');
+    });
+    reconstruir();
+  } catch (error) {
+    console.error('Error al migrar cuentas (ahorro):', error.code ?? error.message);
+  } finally {
+    database.pragma('foreign_keys = ON');
+  }
+}
+
 function migrarTipoEfectivo(database) {
   const fila = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'cuentas'").get();
   if (!fila || fila.sql.includes("'efectivo'")) return; // ya admite efectivo

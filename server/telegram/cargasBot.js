@@ -16,7 +16,7 @@ import { listarCategorias, listarCuentasConBanco } from '../gestion.js';
 import { obtenerCompra, fijarCuotasPagadas } from '../cuotas.js';
 import { fechaDMA, textoPreguntaSinVencer, nombreDeMes } from '../cartolaAdelantada.js';
 import {
-  cargasEnEspera, obtenerCarga, movimientosPendientes, obtenerEspera, editarEspera, aceptarEspera, descartarEspera, posponerHastaVencer, fijarEstadoCarga,
+  cargasEnEspera, obtenerCarga, movimientosPendientes, obtenerEspera, editarEspera, aceptarEspera, descartarEspera, guardarDatosEspera, posponerHastaVencer, fijarEstadoCarga,
   guardarAviso, fijarRecordatorio, marcarRecordatorioEnviado, vencidosPorPreguntar, marcarRepreguntado, registrarAlTerminar, registrarCancelador
 } from '../cargas/cargas.js';
 
@@ -93,6 +93,24 @@ export function textoMovimiento(m, { indice, total }, esc = (t) => t) {
 }
 
 export function tecladoMovimiento(m, cargaId) {
+  if (m.motivo_codigo === 'posible_traspaso') {
+    return [
+      [{ text: 'Sí es el mismo', callback_data: `epa_${m.id}` }, { text: 'No son distintos', callback_data: `epd_${m.id}` }],
+      botonCerrar()
+    ];
+  }
+  if (m.motivo_codigo === 'traspaso_sin_par') {
+    return [
+      [{ text: 'Sigo esperando el otro lado', callback_data: `epa_${m.id}` }, { text: 'No es un traspaso', callback_data: `epd_${m.id}` }],
+      botonCerrar()
+    ];
+  }
+  if (m.motivo_codigo === 'cuota_mp') {
+    return [
+      [{ text: 'Crear el pago por partes', callback_data: `epa_${m.id}` }, { text: 'Es un gasto', callback_data: `eph_${m.id}` }],
+      botonCerrar()
+    ];
+  }
   if (m.motivo_codigo === 'cartola_sin_vencer' && m.compra_cuota_id) {
     return [
       [{ text: 'Sí, ya la pagué', callback_data: `epy_${m.id}` }, { text: 'No, aún no', callback_data: `epn_${m.id}` }],
@@ -121,6 +139,7 @@ export function crearCargasBot(ctx) {
   const revisiones = new Map();
   // chatId -> movimientoId: esperando que se escriba el monto nuevo
   const esperandoMonto = new Map();
+  const esperandoCuotas = new Map();
 
   const chatPrincipal = () => ctx.chatId();
 
@@ -219,6 +238,11 @@ export function crearCargasBot(ctx) {
 
   async function aceptar(chatId, messageId, id, opciones = {}) {
     const r = await aceptarEspera(id, opciones);
+    if (r.motivo === 'faltan_cuotas') {
+      esperandoCuotas.set(chatId, id);
+      await editar('¿Cuántas cuotas faltan, contando este pago? Escribe el número.', { chat_id: chatId, message_id: messageId });
+      return undefined;
+    }
     if (r.ok) return resolver(chatId, messageId, 'Aceptado: lo guardé como movimiento.');
     if (r.motivo === 'sin_cuenta') {
       await editar('No sé de qué cuenta es: elige una.', { chat_id: chatId, message_id: messageId });
@@ -343,6 +367,12 @@ export function crearCargasBot(ctx) {
           break;
         }
         case 'a': await aceptar(chatId, messageId, id); break;
+        case 'h': {
+          const actual = await obtenerEspera(id);
+          await guardarDatosEspera(id, { ...(actual?.datos ?? {}), como_gasto: true, clase: 'gasto' });
+          await aceptar(chatId, messageId, id);
+          break;
+        }
         case 'f': await aceptar(chatId, messageId, id, { forzarCuota: true }); break;
         case 'd': await descartarEspera(id); await resolver(chatId, messageId, 'Descartado.'); break;
         case 'c': await elegirCategoria(chatId, messageId, id); break;
@@ -389,6 +419,19 @@ export function crearCargasBot(ctx) {
   /** El monto nuevo que se escribe en el chat */
   async function manejarTexto(msg) {
     const chatId = msg.chat.id;
+    const cuotaId = esperandoCuotas.get(chatId);
+    if (cuotaId && msg.text) {
+      esperandoCuotas.delete(chatId);
+      const numero = Number(String(msg.text).replace(/[^\d]/g, ''));
+      if (!Number.isInteger(numero) || numero < 1 || numero > 120) {
+        await enviar(chatId, 'Escribe cuántas cuotas faltan, contando este pago (un número entre 1 y 120).');
+        esperandoCuotas.set(chatId, cuotaId);
+        return true;
+      }
+      const r = await aceptarEspera(cuotaId, { cuotasFaltan: numero });
+      await enviar(chatId, r.ok ? 'Listo: creé el pago por partes de Mercado Pago y registré este abono.' : 'No pude crear el pago por partes.');
+      return true;
+    }
     const id = esperandoMonto.get(chatId);
     if (!id || !msg.text) return false;
     esperandoMonto.delete(chatId);
@@ -421,6 +464,7 @@ export function crearCargasBot(ctx) {
   async function cancelarFlujo(chatId) {
     let n = 0;
     if (esperandoMonto.delete(chatId)) n++;
+    if (esperandoCuotas.delete(chatId)) n++;
     const sesion = revisiones.get(chatId);
     if (sesion) {
       revisiones.delete(chatId);

@@ -12,7 +12,7 @@
 import { botonCerrar } from './cerrar.js';
 import { describirError } from './errores.js';
 import { ETIQUETAS_TIPO_DB } from './cuentas.js';
-import { listarFilas, agruparCuentas, obtenerFila, vincular, desvincular, esTarjeta } from '../cuentasTarjetas.js';
+import { listarFilas, agruparCuentas, obtenerFila, vincular, desvincular, esTarjeta, marcarPrincipal, puedeSerPrincipal } from '../cuentasTarjetas.js';
 
 const LIMITE_TEXTO = 3800;
 const MAX_TARJETAS_CON_BOTON = 24;
@@ -49,7 +49,7 @@ export function formatearCuentasAgrupadas(agrupado, esc = (t) => t) {
     const lineas = [`<b>${TITULO_ORIGEN[origen]}</b> (${NOTA_ORIGEN[origen]})`];
     for (const c of g.cuentas) {
       const datos = [ETIQUETAS_TIPO_DB[c.tipo] ?? c.tipo, c.banco ? esc(c.banco) : null, c.titular ? `titular ${esc(c.titular)}` : null].filter(Boolean);
-      lineas.push(`• <b>${esc(c.nombre)}</b>${digitos(c)} · ${datos.join(' · ')}`);
+      lineas.push(`• <b>${esc(c.nombre)}</b>${digitos(c)}${c.es_principal ? ' · principal' : ''} · ${datos.join(' · ')}`);
       for (const t of c.tarjetas) {
         lineas.push(lineaTarjeta(t, esc, '    └ '));
         tarjetas.push(t);
@@ -74,9 +74,12 @@ export function formatearCuentasAgrupadas(agrupado, esc = (t) => t) {
   return { texto, tarjetas };
 }
 
-/** El teclado de la lista: por cada tarjeta, Vincular (si está sola) o Cambiar y Desvincular; y al final Ver detalle y Cerrar */
-export function tecladoDeLista(tarjetas) {
+/** El teclado de la lista: por cada tarjeta, Vincular o Desvincular; por cada cuenta que puede serlo, Marcar como principal; y al final Ver detalle y Cerrar */
+export function tecladoDeLista(tarjetas, cuentas = []) {
   const filas = [];
+  for (const c of cuentas.filter((x) => puedeSerPrincipal(x.tipo) && !x.es_principal).slice(0, 12)) {
+    filas.push([{ text: `Marcar como principal: ${c.nombre}`.slice(0, 40), callback_data: `ctp_${c.id}` }]);
+  }
   for (const t of tarjetas.slice(0, MAX_TARJETAS_CON_BOTON)) {
     const etiqueta = `${t.nombre}${digitos(t)}`.slice(0, 26);
     if (t.cuenta_vinculada_id) {
@@ -98,7 +101,8 @@ export function crearCuentasTarjetas(ctx) {
   async function armarLista() {
     const { agrupado } = agruparCuentas(await listarFilas());
     const { texto, tarjetas } = formatearCuentasAgrupadas(agrupado, esc);
-    return { texto, teclado: tecladoDeLista(tarjetas), agrupado };
+    const cuentas = ['manual', 'automatico'].flatMap((o) => agrupado[o]?.cuentas ?? []);
+    return { texto, teclado: tecladoDeLista(tarjetas, cuentas), agrupado };
   }
 
   /** /cuentas: la lista en un mensaje nuevo */
@@ -147,7 +151,7 @@ export function crearCuentasTarjetas(ctx) {
   }
 
   async function manejarCallback(cb, chatId, data) {
-    const m = /^ct([tcdlv])_(.+)$/.exec(data);
+    const m = /^ct([tcdlvp])_(.+)$/.exec(data);
     if (!m) return false;
     if (!esChatAutorizado(chatId)) {
       await responderCallback(cb.id, { text: 'No autorizado' });
@@ -167,6 +171,11 @@ export function crearCuentasTarjetas(ctx) {
       }
       if (tipo === 't') {
         await elegirCuenta(chatId, messageId, Number(resto));
+        return true;
+      }
+      if (tipo === 'p') {
+        const cuenta = await marcarPrincipal(Number(resto), true);
+        await mostrarLista(chatId, messageId, `Listo: ${cuenta.nombre_mostrar || cuenta.nombre} es tu cuenta principal.`);
         return true;
       }
       if (tipo === 'd') {

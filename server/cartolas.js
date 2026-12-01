@@ -365,6 +365,11 @@ export async function registrarImportacion({ archivo, hash, cuentaId, movimiento
 
   // Un respaldo de ingreso (liquidación, captura del abono) que estaba esperando esta cartola se liga al abono que calce; no se crea nada nuevo
   await (await import('./respaldosIngreso.js')).ligarConMovimientos(registrados);
+  try {
+    await (await import('./traspasos.js')).detectarTraspasos();
+  } catch (error) {
+    console.error('Error al buscar traspasos:', error.code ?? error.name);
+  }
 
   return { importados: registrados.length, registrados, archivoId: registro.insertId, duplicados };
 }

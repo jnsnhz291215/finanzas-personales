@@ -141,6 +141,8 @@ curl -H "Authorization: Bearer $TOKEN" "http://192.168.0.10:3010/api/v1/resumen?
 
 `deudas` trae, como dos datos separados, `debes` (la suma de los saldos de los pagos por partes —cuotas fijas, abonos libres y préstamos que debes—) y `te_deben` (lo que otros te deben): `"deudas": { "debes": 760000, "te_deben": 100000 }`.
 
+Con cuenta principal, `ingresos` y el `saldo` (ingresos menos gastos) cuentan solo lo que entra en ella. `otros_abonos` es lo que entró en el resto y `cuenta_principal` es `{ "id", "nombre" }`. Sin principal, el cálculo es el de siempre y `aviso_principal` dice «Marca tu cuenta principal para calcular tu saldo». Los traspasos no cuentan como ingreso. `ahorro` es `{ "saldo", "variacion", "rendimiento", "sin_datos" }`: si todavía no hay ancla, `sin_datos` es true y `saldo` es null (no es un cero). `plan.ahorroReal` y `plan.variacionAhorro` usan ese saldo.
+
 ### `GET /api/v1/movimientos`
 
 Paginado y con filtros: `desde`, `hasta` (AAAA-MM-DD), `categoria_id` (o `ninguna`), `cuenta_id`, `tipo` (`cargo`|`abono`), `tipo_movimiento`, `q` (texto en la descripción), `pagina` (desde 1) y `por_pagina` (máx. 100, por defecto 25).
@@ -155,7 +157,8 @@ curl -H "Authorization: Bearer $TOKEN" "http://192.168.0.10:3010/api/v1/movimien
     "id": 1, "fecha": "2026-11-05", "descripcion": "Compra a 12.***.***-9 con tarjeta ****8263", "monto": 12500,
     "tipo": "cargo", "tipo_movimiento": "compra", "categoria": null,
     "cuenta": { "id": 1, "nombre": "Visa Valeska", "tipo": "tarjeta_credito", "banco": "Banco de Chile", "titular": "Valeska Sanhueza", "ultimos4": "8263" },
-    "cuenta_destino": null, "es_prestamo": false, "persona_prestamo": null, "compra_cuota_id": null, "numero_cuota": null, "tiene_comprobante": false
+    "cuenta_destino": null, "es_prestamo": false, "persona_prestamo": null, "compra_cuota_id": null, "numero_cuota": null, "tiene_comprobante": false,
+    "traspaso_id": null, "estado_calce": null, "ahorro": null
   }]
 }
 ```
@@ -290,6 +293,8 @@ curl -X POST http://192.168.0.10:3010/api/v1/movimientos -H "Authorization: Bear
 ```json
 { "movimiento": { "id": 2, "fecha": "2026-11-26", "descripcion": "Almuerzo", "monto": 5500, "tipo": "cargo", "tipo_movimiento": "compra", "categoria": { "id": 3, "nombre": "Comida" }, "cuenta": { "id": 1, "nombre": "Visa Valeska", "ultimos4": "8263" } } }
 ```
+
+Un depósito o retiro de ahorro trae `ahorro: { "tipo": "deposito" | "retiro" }`. Un traspaso ligado trae el mismo `traspaso_id` en los dos movimientos y `estado_calce: "ligado"`. `DELETE /movimientos/:id/traspaso` los desliga: no vuelven a proponerse como par, el cargo queda como compra y el abono como ingreso.
 
 ### `DELETE /api/v1/movimientos/:id`
 
@@ -474,7 +479,7 @@ Responde `201` con `{ "cuenta": {...} }` o `{ "tarjeta": {...} }`.
 
 ### `PATCH /api/v1/cuentas/:id` y `PATCH /api/v1/tarjetas/:id`
 
-Cambia solo lo que mandes: `nombre`, `nombre_mostrar`, `banco`, `tipo` (dentro de su familia: una cuenta no se vuelve tarjeta), `titular`, `ultimos4` y `activa` (`true` reactiva una desactivada). Vacío (`""`) borra `titular`, `banco` o `nombre_mostrar`. Una automática solo acepta `nombre`, `nombre_mostrar`, `titular` y `activa`. Responde `{ "cuenta": {...} }` o `{ "tarjeta": {...} }`.
+Cambia solo lo que mandes: `nombre`, `nombre_mostrar`, `banco`, `tipo` (dentro de su familia: una cuenta no se vuelve tarjeta), `titular`, `ultimos4`, `activa` (`true` reactiva una desactivada) y `es_principal`. Vacío (`""`) borra `titular`, `banco` o `nombre_mostrar`. Una automática solo acepta `nombre`, `nombre_mostrar`, `titular`, `activa` y `es_principal`. Solo una cuenta puede ser principal: al marcar una se desmarca la anterior. `409` si es una tarjeta, una cuenta de ahorro (`ahorro` o `cuenta_ahorro`) o el efectivo. `GET /cuentas` incluye `es_principal` e `historial_desde`. Responde `{ "cuenta": {...} }` o `{ "tarjeta": {...} }`.
 
 ### `DELETE /api/v1/cuentas/:id` y `DELETE /api/v1/tarjetas/:id`
 
@@ -498,6 +503,46 @@ Cuerpo `{ "cuenta_id": 2 }`: vincula la tarjeta a esa cuenta (de cualquier orige
 
 Desvincula: la tarjeta queda sola, sin cuenta. Responde `{ "tarjeta": {...} }`.
 
+## Ahorros
+
+Reservas de Mercado Pago. El tipo de cuenta es `ahorro` (distinto de `cuenta_ahorro`, que sigue siendo la cuenta de ahorro de un banco) y la institución va en `banco`. Si no existen, la migración crea «Mercado Pago (disponible)» (`cuenta_vista`) y «Ahorro Mercado Pago (xdelol)» (`ahorro`), con `historial_desde` `2026-08-13`. Antes de esa fecha el saldo es «sin datos», no cero.
+
+El saldo sale de depósitos y retiros y se corrige con una captura de la reserva o un saldo manual. La variación del mes es el saldo de hoy menos el del último día del mes anterior. El rendimiento estimado es esa variación, menos los depósitos del mes, más los retiros. «Disponible» y «Saldo del día» son de la cuenta disponible y se guardan en `saldos_dia` para conciliar. El nombre de la reserva y los de Juan están en `alias_ahorro`, no fijos en el código.
+
+Los archivos quedan en `finanzas/ahorros/AAAA/MM/` dentro del storage. Una fila repetida (misma fecha, hora, monto y nombre) no se vuelve a guardar. Lo que el OCR no lee con seguridad queda en movimientos en espera (`/pendientes`).
+
+### `GET /api/v1/ahorros`
+
+`cuentas` (cada una con saldo, variación, rendimiento, historial e `historial_desde`), más el total `saldo`, `variacion`, `rendimiento`, `sin_datos`, `historial_desde`, `historial`, `capturas`, `movimientos` y `saldos`.
+
+### `POST /api/v1/ahorros/capturas`
+
+Multipart, campo `archivo` (jpg, jpeg o png, hasta 15 MB). Sin `confirmar` solo devuelve lo leído (`filas`, `saldos_dia`, `saldo_reserva`, `cuota_nueva`, `inseguras`, `duplicadas`) y no guarda nada. Con `confirmar=true` guarda. Si hay un pago de cuota de Mercado Pago sin pago por partes, `crear_cuota=true` y `cuotas_faltan` (contando este pago) lo crean. `409` si esa imagen ya estaba.
+
+### `POST /api/v1/ahorros/saldos`
+
+Saldo manual: `{ "cuenta_id"?, "fecha", "saldo", "nota"? }`. Sin `cuenta_id` usa la reserva de Mercado Pago.
+
+### `PATCH` y `DELETE /api/v1/ahorros/saldos/:id`
+
+`PATCH` cambia `fecha`, `saldo` y `nota`. `DELETE` borra el saldo.
+
+### `PATCH` y `DELETE /api/v1/ahorros/movimientos/:id`
+
+`PATCH` cambia `fecha`, `monto`, `tipo` (`deposito`, `retiro` o `rendimiento`) y `nota`. `DELETE` borra el movimiento de ahorro.
+
+### `GET /api/v1/ahorros/:cuenta_id/archivo/:id`
+
+La imagen de esa captura (o del saldo, si el id es de un saldo con archivo) de esa cuenta. Exige token.
+
+### Telegram
+
+Una foto con el texto «ahorro», «mercado pago» o «mp» (ejemplo: «ahorro mp») se lee con estas reglas y se confirma con **Guardar** y **Cancelar**. `/ahorros` muestra saldo, variación, historial desde y la última captura, con **Cerrar**. Si pasan más de 30 días sin captura, avisa una vez.
+
+### Traspasos
+
+Con cada cartola, captura, carga o movimiento se buscan pares del mismo monto, una salida y una entrada en cuentas propias distintas, a ±3 días hábiles (sábado y domingo no cuentan). Si la glosa nombra a Juan, su RUT, la otra institución o dice transferencia/traspaso, y hay un solo candidato claro, se ligan con `traspaso_id` y no cuentan como gasto ni ingreso. Si el destino es una cuenta de ahorro, el abono es además un depósito de ahorro. Con varios candidatos o una glosa poco clara queda en espera con el motivo «Posible traspaso entre tus cuentas» y Telegram pregunta **Sí es el mismo**, **No son distintos** y **Cerrar**. Si solo llegó un lado, queda `estado_calce: "pendiente"` y se vuelve a buscar; a los 15 días se pregunta una vez. Lo confirmado o rechazado no se vuelve a preguntar.
+
 ## Sistema: borrado total
 
 Borra **todos los datos** del sistema. Exige token y un código de confirmación que llega por Telegram, **distinto al del login**: 6 dígitos, vale 5 minutos, se usa una sola vez y se anula tras 5 intentos fallidos. También se puede lanzar desde Telegram con `/borrartodo`.
@@ -505,10 +550,10 @@ Borra **todos los datos** del sistema. Exige token y un código de confirmación
 Qué hace `borrarTodo()` (la misma función para la API y el bot), en este orden:
 
 1. **Respaldo completo** en `respaldos/borrado-AAAAMMDD-HHMMSS/` del storage (volcado de la base, copia de los archivos subidos y `contenido.json` con los conteos). Si falla, **no se borra nada** y el error dice el paso (`respaldo`) y la causa.
-2. **Borrado de la base en una transacción**: movimientos, cuentas y tarjetas, cuotas y sus grupos, deudas y abonos, gastos fijos, reglas, categorías, cartolas importadas y sus cargos, datos de transferencia, historial, chat y botones temporales. No toca el esquema ni la tabla de migraciones. Se conservan `usuario` (la credencial de la web antigua) y `plan_ahorro` (solo vuelve a sus valores por defecto).
-3. **Archivos subidos**: se vacía el storage salvo `respaldos/` y se recrean las carpetas base.
+2. **Borrado de la base en una transacción**: movimientos, cuentas y tarjetas, cuotas y sus grupos, deudas y abonos, gastos fijos, reglas, categorías, cartolas importadas y sus cargos, datos de transferencia, historial, chat, botones temporales, saldos y movimientos de ahorro, capturas, alias, calces rechazados y preferencias. No toca el esquema. Se conservan `usuario` (la credencial de la web antigua) y `plan_ahorro` (solo vuelve a sus valores por defecto). El respaldo previo incluye esas tablas (el volcado de la base) y los archivos de `finanzas/ahorros/`.
+3. **Archivos subidos**: se vacía el storage salvo `respaldos/` (también `finanzas/ahorros/`) y se recrean las carpetas base.
 4. **Sesiones de la app**: se cierran todas (incluida la que pidió el borrado).
-5. **Semillas**: se recrean las categorías base y el plan de ahorro, como en una instalación nueva.
+5. **Semillas**: se recrean las categorías base, el plan de ahorro y, si faltan, las dos cuentas de Mercado Pago y los alias.
 
 ### `POST /api/v1/sistema/borrado/solicitar`
 

@@ -15,8 +15,9 @@ import { fechaHoySantiago } from '../telegram/fechas.js';
 import { totalesDelMes, rangoDelMes } from '../resumenMes.js';
 import { gastosDelMes, listarCategorias, categoriaPorReglas } from '../gestion.js';
 import { obtenerPlan } from '../planAhorro.js';
-import { ultimos as ultimosIngresos, preguntaIngresoBase } from '../respaldosIngreso.js';
+import { ultimos as ultimosIngresos, preguntaIngresoBase, sueldoSirveDeBase } from '../respaldosIngreso.js';
 import { insertarMovimiento } from '../movimientosDominio.js';
+import { desligarTraspaso } from '../traspasos.js';
 import { eliminarRegistro } from '../registros.js';
 import { resolverTipos, requiereDestino } from '../tiposMovimiento.js';
 
@@ -52,7 +53,8 @@ function enteroPositivo(valor, paso, nombre) {
 
 const SELECT_MOVIMIENTO = `
   SELECT m.id, m.fecha, m.descripcion, m.monto, m.tipo, m.tipo_movimiento, m.es_prestamo, m.persona_prestamo,
-         m.compra_cuota_id, m.numero_cuota,
+         m.compra_cuota_id, m.numero_cuota, m.traspaso_id, m.estado_calce,
+         (SELECT ma.tipo FROM movimientos_ahorro ma WHERE ma.movimiento_id = m.id AND ma.tipo IN ('deposito', 'retiro') LIMIT 1) AS ahorro_tipo,
          CASE WHEN m.archivo_respaldo IS NULL OR m.archivo_respaldo = '' THEN 0 ELSE 1 END AS tiene_comprobante,
          m.categoria_id, cat.nombre AS categoria_nombre,
          c.id AS cuenta_id, c.nombre AS cuenta_nombre, c.tipo AS cuenta_tipo, c.banco AS cuenta_banco, c.titular AS cuenta_titular, c.ultimos4 AS cuenta_ultimos4,
@@ -78,7 +80,10 @@ export function movimientoPublico(f) {
     persona_prestamo: enmascararTexto(f.persona_prestamo ?? null),
     compra_cuota_id: f.compra_cuota_id ? Number(f.compra_cuota_id) : null,
     numero_cuota: f.numero_cuota ? Number(f.numero_cuota) : null,
-    tiene_comprobante: Number(f.tiene_comprobante) === 1
+    tiene_comprobante: Number(f.tiene_comprobante) === 1,
+    traspaso_id: f.traspaso_id ?? null,
+    estado_calce: f.estado_calce ?? null,
+    ahorro: f.ahorro_tipo ? { tipo: f.ahorro_tipo } : null
   };
 }
 
@@ -188,6 +193,11 @@ function rutasMovimientos() {
     res.status(201).json({ movimiento: await movimientoPorId(Number(id)) });
   }));
 
+  router.delete('/:id/traspaso', ruta(async (req, res) => {
+    const id = enteroPositivo(req.params.id, 'movimientos', 'id');
+    res.json(await desligarTraspaso(id));
+  }));
+
   // Eliminar: con el mismo historial que el bot (queda deshacible 24 horas) y reajustando el contador si era el pago de una cuota
   router.delete('/:id', ruta(async (req, res) => {
     const id = enteroPositivo(req.params.id, 'movimientos', 'id');
@@ -228,7 +238,14 @@ function rutasResumen() {
     } catch {
       ultimoSueldo = null;
     }
-    if (plan && esActual && ultimoSueldo) {
+    let ahorro = null;
+    try {
+      const a = await (await import('../ahorros.js')).resumenParaPlan();
+      ahorro = { saldo: a.saldo, variacion: a.variacion, rendimiento: a.rendimiento, sin_datos: Boolean(a.sinDatos) };
+    } catch {
+      ahorro = null;
+    }
+    if (plan && esActual && ultimoSueldo && await sueldoSirveDeBase(ultimoSueldo)) {
       plan = {
         ...plan,
         alertas: (plan.alertas ?? []).map(a => (a.codigo === 'sin_ingresos'
@@ -243,6 +260,10 @@ function rutasResumen() {
       ingresos: totales.ingresos,
       gastos: totales.gastos,
       saldo: totales.saldo,
+      otros_abonos: totales.otros_abonos,
+      cuenta_principal: totales.cuenta_principal,
+      aviso_principal: totales.aviso_principal,
+      ahorro,
       gastos_por_categoria: gastos.categorias.map(c => ({ categoria: c.categoria, total: c.total })),
       tarjetas: gastos.tarjetas.map(t => ({ id: t.id, nombre: enmascararTexto(t.nombre), ultimos4: t.ultimos4 ?? null, usado: t.usado, cupo: t.cupo, disponible: t.disponible, porcentaje: t.porcentaje })),
       plan

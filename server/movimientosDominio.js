@@ -35,5 +35,11 @@ export async function insertarMovimiento(tx, q = null) {
   if (q) return (await q(SQL_INSERTAR_MOVIMIENTO, parametros)).insertId;
   const query = await consulta();
   const [resultado] = await query(SQL_INSERTAR_MOVIMIENTO, parametros);
-  return resultado.insertId;
+  const id = resultado.insertId;
+  try {
+    await (await import('./traspasos.js')).detectarTraspasos();
+  } catch (error) {
+    console.error('Error al buscar traspasos:', error.code ?? error.name);
+  }
+  return id;
 }

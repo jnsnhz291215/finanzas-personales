@@ -17,7 +17,7 @@
 
 import { analizarMonto } from './telegram/parser.js';
 import { fechaHoySantiago } from './telegram/fechas.js';
-import { sqlExcluirInternos } from './tiposMovimiento.js';
+import { sqlContable } from './tiposMovimiento.js';
 import { comprasParaPlan } from './cuotas.js';
 
 // Gasto libre: compras, transferencias a terceros y "otro" con sentido cargo (igual que los dashboards)
@@ -187,8 +187,10 @@ export function esGastoFijo(movimiento, gastosFijos) {
  * @param {number} p.ingresosReales ingresos del mes sin traspasos
  * @param {Array} p.gastos movimientos del mes (compra y transferencia_terceros) con descripcion, monto, categoria_id
  * @param {string} p.hoy YYYY-MM-DD en America/Santiago
+ * @param {number|null} p.saldoAhorro saldo real del ahorro (null = sin datos)
+ * @param {number|null} p.variacionAhorro variación del mes del ahorro (null = sin datos)
  */
-export function calcularPlan({ plan, gastosFijos = [], cuotas = [], ingresosReales = 0, gastos = [], hoy }) {
+export function calcularPlan({ plan, gastosFijos = [], cuotas = [], ingresosReales = 0, gastos = [], hoy, saldoAhorro = null, variacionAhorro = null }) {
   const mes = infoMes(hoy);
   const fijosActivos = gastosFijos.filter(f => f.activo === undefined || f.activo === true || Number(f.activo) === 1);
 
@@ -291,6 +293,8 @@ export function calcularPlan({ plan, gastosFijos = [], cuotas = [], ingresosReal
     },
     disponible: Math.round(disponible),
     disponiblePorDia: Math.round(disponiblePorDia),
+    ahorroReal: saldoAhorro === null || saldoAhorro === undefined ? null : Math.round(Number(saldoAhorro)),
+    variacionAhorro: variacionAhorro === null || variacionAhorro === undefined ? null : Math.round(Number(variacionAhorro)),
     alertas
   };
 }
@@ -401,19 +405,31 @@ export async function obtenerPlan(hoy = fechaHoySantiago()) {
 
   const [plan, gastosFijos] = await Promise.all([cargarPlan(), listarGastosFijos()]);
 
+  const { cuentaPrincipal } = await import('./cuentasTarjetas.js');
+  const principal = await cuentaPrincipal();
   const [ingresos] = await query(
     `SELECT COALESCE(SUM(monto), 0) AS total FROM movimientos
-     WHERE tipo = 'abono' AND ${sqlExcluirInternos()} AND fecha BETWEEN ? AND ?`,
-    [inicio, fin]
+     WHERE tipo = 'abono' AND ${sqlContable()} AND fecha BETWEEN ? AND ? ${principal ? 'AND cuenta_id = ?' : ''}`,
+    principal ? [inicio, fin, principal.id] : [inicio, fin]
   );
   const cuotas = await comprasParaPlan(inicio, fin);
   const [gastos] = await query(
     `SELECT descripcion, monto, categoria_id, compra_cuota_id, gasto_fijo_id FROM movimientos
      WHERE tipo = 'cargo'
        AND tipo_movimiento IN (${TIPOS_GASTO_LIBRE.map(t => `'${t}'`).join(', ')})
+       AND ${sqlContable()}
        AND fecha BETWEEN ? AND ?`,
     [inicio, fin]
   );
+  let saldoAhorro = null;
+  let variacionAhorro = null;
+  try {
+    const real = await (await import('./ahorros.js')).resumenParaPlan(hoy);
+    saldoAhorro = real.sinDatos ? null : real.saldo;
+    variacionAhorro = real.variacion;
+  } catch {
+    saldoAhorro = null;
+  }
 
   const resumen = calcularPlan({
     plan,
@@ -421,7 +437,9 @@ export async function obtenerPlan(hoy = fechaHoySantiago()) {
     cuotas,
     ingresosReales: Number(ingresos[0].total) || 0,
     gastos,
-    hoy
+    hoy,
+    saldoAhorro,
+    variacionAhorro
   });
 
   return { plan, gastosFijos, resumen };

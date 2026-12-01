@@ -666,6 +666,13 @@ if (MOTOR_ELEGIDO === 'mariadb') {
         await migrarCuentasTarjetas(connection);
         await migrarPagosPorPartes(connection);
         await asegurarClaveCompraCuota(connection);
+        const { migrarAhorros } = await import('./migracionAhorros.js');
+        await migrarAhorros(async (sql, params = []) => {
+          const [resultado] = await connection.query(sql, params);
+          return Array.isArray(resultado)
+            ? { filas: resultado, cambios: 0, insertId: null }
+            : { filas: [], cambios: resultado?.affectedRows ?? 0, insertId: resultado?.insertId ?? null };
+        }, 'mariadb');
         
         const [usuarios] = await connection.query('SELECT * FROM usuario LIMIT 1');
         

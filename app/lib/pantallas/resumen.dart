@@ -88,6 +88,20 @@ class _ContenidoResumen extends StatelessWidget {
     final plan = resumen.plan;
     final sueldo = resumen.ultimoSueldo;
     return ListView(padding: const EdgeInsets.fromLTRB(16, 0, 16, 24), children: [
+      if (resumen.avisoPrincipal != null)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Text(resumen.avisoPrincipal!, style: tema.textTheme.bodyMedium),
+        ),
+      if (resumen.cuentaPrincipal != null)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Row(children: [
+            FaIcon(FontAwesomeIcons.star, size: 13, color: tema.colorScheme.outline),
+            const SizedBox(width: 8),
+            Text('Cuenta principal: ${resumen.cuentaPrincipal}', style: tema.textTheme.bodySmall),
+          ]),
+        ),
       if (sueldo != null)
         Padding(
           padding: const EdgeInsets.only(bottom: 8),
@@ -109,6 +123,15 @@ class _ContenidoResumen extends StatelessWidget {
             color: resumen.saldo >= 0 ? colorIngreso(context) : colorGasto(context),
             icono: FontAwesomeIcons.scaleBalanced,
           )),
+          if (resumen.muestraAhorro)
+            caja(DatoGrande(
+              etiqueta: 'Ahorro',
+              valor: resumen.ahorroSinDatos || resumen.ahorroTotal == null ? 'Sin datos' : clp(resumen.ahorroTotal!),
+              icono: FontAwesomeIcons.piggyBank,
+              color: colorIngreso(context),
+            )),
+          if (resumen.otrosAbonos != null)
+            caja(DatoGrande(etiqueta: 'Otros abonos', valor: clp(resumen.otrosAbonos!), icono: FontAwesomeIcons.arrowRight)),
         ]);
       }),
       // Lo que debes (saldos de los pagos por partes) y lo que te deben: dos datos separados

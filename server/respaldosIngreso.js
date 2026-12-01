@@ -492,10 +492,30 @@ export function preguntaIngresoBase(sueldo) {
   return `¿Usar tu último sueldo ($${Math.round(sueldo.monto).toLocaleString('es-CL')} del ${fechaDMA(sueldo.fecha)}) como ingreso base?`;
 }
 
-/** Fija el ingreso base del plan con el último sueldo. Devuelve el sueldo usado o null si no hay. */
+/**
+ * El último sueldo se ofrece como ingreso base si no hay cuenta principal, o si el abono (o el respaldo) quedó en la principal.
+ * Sin cuenta ni movimiento ligado no se considera que haya llegado a la principal.
+ */
+export async function sueldoSirveDeBase(sueldo) {
+  if (!sueldo) return false;
+  const { cuentaPrincipal } = await import('./cuentasTarjetas.js');
+  const principal = await cuentaPrincipal();
+  if (!principal) return true;
+  const query = await consulta();
+  const [filas] = await query('SELECT cuenta_id, movimiento_id FROM respaldos_ingreso WHERE id = ?', [sueldo.respaldo_id]);
+  const r = filas[0];
+  if (!r) return false;
+  if (r.movimiento_id) {
+    const [movs] = await query('SELECT cuenta_id FROM movimientos WHERE id = ?', [r.movimiento_id]);
+    return Number(movs[0]?.cuenta_id) === Number(principal.id);
+  }
+  return Number(r.cuenta_id) === Number(principal.id);
+}
+
+/** Fija el ingreso base del plan con el último sueldo. Devuelve el sueldo usado o null si no hay o no llegó a la principal. */
 export async function usarUltimoSueldoComoBase() {
   const { sueldo } = await ultimos();
-  if (!sueldo) return null;
+  if (!sueldo || !(await sueldoSirveDeBase(sueldo))) return null;
   const { cargarPlan, guardarPlan } = await import('./planAhorro.js');
   const plan = await cargarPlan();
   await guardarPlan({ ...plan, ingreso_base: sueldo.monto });

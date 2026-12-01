@@ -55,12 +55,12 @@ function programarCierre() {
   temporizador.unref?.();
 }
 
-/** Texto de una imagen (Buffer). Lanza si el OCR no puede leerla en 60 s. Nunca registra el texto. */
-export async function leerTextoDeImagen(buffer) {
+/** Texto y confianza media (0 a 100) de una imagen. Lanza si el OCR no puede leerla en 60 s. Nunca registra el texto. */
+export async function leerImagenDetallada(buffer) {
   const lectura = (async () => {
     const worker = await obtenerWorker();
     const { data } = await worker.recognize(buffer);
-    return String(data?.text ?? '');
+    return { texto: String(data?.text ?? ''), confianza: Number(data?.confidence ?? 0) };
   })();
 
   let temporizadorLectura;
@@ -73,4 +73,10 @@ export async function leerTextoDeImagen(buffer) {
     clearTimeout(temporizadorLectura);
     programarCierre();
   }
+}
+
+/** Texto de una imagen (Buffer). Lanza si el OCR no puede leerla en 60 s. Nunca registra el texto. */
+export async function leerTextoDeImagen(buffer) {
+  const { texto } = await leerImagenDetallada(buffer);
+  return texto;
 }

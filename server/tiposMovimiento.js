@@ -38,6 +38,14 @@ export function sqlExcluirInternos(alias = '') {
   return `${alias}tipo_movimiento NOT IN (${TIPOS_SIN_TOTALES.map(t => `'${t}'`).join(', ')})`;
 }
 
+/**
+ * Movimientos que cuentan como gasto o ingreso: no son pagos de tarjeta ni transferencias propias, y un traspaso
+ * ligado, pendiente o por confirmar tampoco cuenta. Un calce rechazado sí cuenta.
+ */
+export function sqlContable(alias = '') {
+  return `${sqlExcluirInternos(alias)} AND (${alias}estado_calce IS NULL OR ${alias}estado_calce = '' OR ${alias}estado_calce = 'rechazado')`;
+}
+
 export function requiereDestino(tipoMovimiento) {
   return TIPOS_CON_DESTINO.includes(tipoMovimiento);
 }

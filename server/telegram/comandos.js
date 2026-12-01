@@ -29,6 +29,7 @@ export const COMANDOS = [
   { seccion: 'Finanzas', nombre: 'buscar', uso: '<texto o mes>', ejemplo: '/buscar uber octubre', descripcion: 'Buscar movimientos' },
   { seccion: 'Finanzas', nombre: 'gastos', ejemplo: '/gastos', descripcion: 'Gastos del mes por categoría y uso de tus tarjetas de crédito' },
   { seccion: 'Finanzas', nombre: 'plan', uso: '[config | ingreso <monto> | 50 30 20]', ejemplo: '/plan ingreso 1500000', descripcion: 'Plan de ahorro del mes: cuánto puedes gastar', menu: 2, menuDescripcion: 'Mi plan de ahorro del mes' },
+  { seccion: 'Finanzas', nombre: 'ahorros', ejemplo: '/ahorros', descripcion: 'Saldo de tu ahorro en Mercado Pago, la variación del mes y la fecha de la última captura. Manda una foto con el texto «ahorro», «mercado pago» o «mp» (ejemplo: «ahorro mp») y la confirmo con botones' },
   { seccion: 'Finanzas', nombre: 'deudas', ejemplo: '/deudas', descripcion: 'Solo lo que te deben (préstamos). Lo que tú debes está en /cuotas' },
   { seccion: 'Finanzas', nombre: 'pago', uso: '<persona> <monto>', ejemplo: '/pago Pedro 20 mil', descripcion: 'Registrar el pago de una deuda' },
 
@@ -41,7 +42,7 @@ export const COMANDOS = [
   { seccion: 'Cuotas y fijos', nombre: 'fijos', ejemplo: '/fijos', descripcion: 'Ver tus gastos fijos, editarlos o desactivarlos' },
 
   // Cuentas y datos
-  { seccion: 'Cuentas y datos', nombre: 'cuentas', alias: ['datosguardados'], ejemplo: '/cuentas', descripcion: 'Tus cuentas y tarjetas agrupadas por origen (manual y automático): vincula o desvincula una tarjeta con los botones; «Ver detalle completo» muestra titulares, cuotas y totales', menu: 3, menuDescripcion: 'Mis cuentas y tarjetas' },
+  { seccion: 'Cuentas y datos', nombre: 'cuentas', alias: ['datosguardados'], ejemplo: '/cuentas', descripcion: 'Tus cuentas y tarjetas agrupadas por origen (manual y automático): vincula o desvincula una tarjeta con los botones, marca la cuenta principal y «Ver detalle completo» muestra titulares, cuotas y totales', menu: 3, menuDescripcion: 'Mis cuentas y tarjetas' },
   { seccion: 'Cuentas y datos', nombre: 'estadocuenta', alias: ['cartolas', 'historial'], uso: '[últimos 4 dígitos o titular]', ejemplo: '/estadocuenta 8263', descripcion: 'Revisar tus estados de cuenta guardados por año y mes, y descargar la cartola' },
   { seccion: 'Cuentas y datos', nombre: 'resetcuenta', alias: ['limpiarcuenta'], uso: '[últimos 4 dígitos] [mes 1 | enero 2026 | mes 1 a 3]', ejemplo: '/resetcuenta 8263 mes 1', descripcion: 'Borrar las importaciones (o todo) de una cuenta, o solo de un mes o rango, con respaldo y Deshacer' },
   { seccion: 'Cuentas y datos', nombre: 'savecard', alias: ['nuevacuenta'], uso: '<descripción>', ejemplo: '/savecard tarjeta débito FAN banco de chile terminada en 1234', descripcion: 'Crear una cuenta o tarjeta (con los últimos 4 dígitos)' },
@@ -84,7 +85,8 @@ export const EJEMPLOS = [
   { titulo: 'Guardar una tarjeta', frase: 'guarda la tarjeta crédito 8263 es de Valeska' },
   { titulo: 'Gasto fijo', frase: 'gasto fijo: 24 mil en telefonía, lo pago a Vivian' },
   { titulo: 'Revisar estados de cuenta', frase: 'estado de cuenta de la 8263, o «historial de la tarjeta de Valeska»' },
-  { titulo: 'Cartolas (en el mismo mensaje o justo antes)', frase: 'son de la tarjeta 8263, o «cartola de la crédito de Valeska»' }
+  { titulo: 'Cartolas (en el mismo mensaje o justo antes)', frase: 'son de la tarjeta 8263, o «cartola de la crédito de Valeska»' },
+  { titulo: 'Captura de Mercado Pago', frase: 'ahorro mp' }
 ];
 
 const LIMITE_MENSAJE = 3500;

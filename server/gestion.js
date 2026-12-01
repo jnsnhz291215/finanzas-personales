@@ -4,7 +4,7 @@
  * las funciones puras se puedan probar sin base de datos.
  */
 
-import { resolverTipos, requiereDestino, sqlExcluirInternos } from './tiposMovimiento.js';
+import { resolverTipos, requiereDestino, sqlContable } from './tiposMovimiento.js';
 
 async function consulta() {
   return (await import('./db.js')).query;
@@ -269,7 +269,7 @@ export async function gastosDelMes(hoy) {
   const [anio, mes] = hoy.split('-').map(Number);
   const { desde, hasta } = rangoMes(anio, mes);
   const query = await consulta();
-  const interno = sqlExcluirInternos('m.');
+  const interno = sqlContable('m.');
 
   const [filas] = await query(
     `SELECT cat.nombre AS categoria, SUM(m.monto) AS total

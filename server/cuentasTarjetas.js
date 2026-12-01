@@ -22,6 +22,33 @@ export const ORIGENES = ['manual', 'automatico'];
 
 export const esTarjeta = (tipo) => TIPOS_TARJETA.includes(tipo);
 
+/** Una tarjeta, una cuenta de ahorro (banco o reserva) y el efectivo no pueden ser la cuenta principal. */
+export function puedeSerPrincipal(tipo) {
+  return !esTarjeta(tipo) && tipo !== 'ahorro' && tipo !== 'cuenta_ahorro' && tipo !== 'efectivo';
+}
+
+export async function cuentaPrincipal() {
+  const query = await consulta();
+  const [filas] = await query(
+    `SELECT id, nombre, nombre_mostrar, tipo FROM cuentas WHERE es_principal = 1 AND activa = 1 ORDER BY id LIMIT 1`
+  );
+  return filas[0] ? { ...filas[0], id: Number(filas[0].id) } : null;
+}
+
+/** Marca una cuenta como principal y desmarca la anterior. `false` solo quita la marca de esta. */
+export async function marcarPrincipal(id, valor) {
+  const actual = await obtenerFila(id);
+  if (!actual) throw fallo('cuentas', 'No encontré esa cuenta', 404);
+  if (esTarjeta(actual.tipo)) throw fallo('cuentas', 'Una tarjeta no puede ser la cuenta principal', 409);
+  if (valor && !puedeSerPrincipal(actual.tipo)) throw fallo('cuentas', 'No pueden ser principal las tarjetas, las cuentas de ahorro ni el efectivo', 409);
+  const { enTransaccion } = await import('./transaccion.js');
+  await enTransaccion(async (q) => {
+    if (valor) await q('UPDATE cuentas SET es_principal = 0 WHERE es_principal = 1');
+    await q('UPDATE cuentas SET es_principal = ?, actualizado_en = CURRENT_TIMESTAMP WHERE id = ?', [valor ? 1 : 0, id]);
+  });
+  return obtenerFila(id);
+}
+
 /** Un error de la solicitud con su paso, su causa y su estado HTTP (la API lo muestra tal cual) */
 function fallo(paso, causa, estado = 400, extra = {}) {
   return Object.assign(new Error(causa), { paso, estado, codigoApp: 'VALIDACION', esValidacion: true, ...extra });
@@ -140,6 +167,8 @@ export function serializarCuenta(c) {
     origen: c.origen === 'automatico' ? 'automatico' : 'manual',
     activa: Number(c.activa) === 1,
     predeterminada: Number(c.predeterminada) === 1,
+    es_principal: Number(c.es_principal) === 1,
+    historial_desde: c.historial_desde ? String(c.historial_desde).slice(0, 10) : null,
     cuenta_vinculada_id: c.cuenta_vinculada_id === null || c.cuenta_vinculada_id === undefined ? null : Number(c.cuenta_vinculada_id),
     movimientos: Number(c.movimientos ?? 0)
   };
@@ -196,7 +225,7 @@ export function agruparCuentas(filas) {
 // ---------------------------------------------------------------------------
 
 const COLUMNAS = `c.id, c.nombre, c.nombre_mostrar, c.tipo, c.banco, c.titular, c.ultimos4, c.ultimos4_cuenta, c.activa, c.predeterminada, c.origen,
-  c.cuenta_vinculada_id`;
+  c.cuenta_vinculada_id, c.es_principal, c.historial_desde`;
 const MOVIMIENTOS = '(SELECT COUNT(*) FROM movimientos m WHERE m.cuenta_id = c.id OR m.cuenta_destino_id = c.id) AS movimientos';
 
 /** Las filas para la vista: activas (o todas) con su cantidad de movimientos */
@@ -283,7 +312,13 @@ export async function reutilizarOCrearAutomatica({ nombre, tipo, banco = null, u
 export async function editar(id, cuerpo, familia) {
   const actual = await obtenerFila(id);
   if (!actual || esTarjeta(actual.tipo) !== (familia === 'tarjeta')) throw fallo('cuentas', `No encontré ${familia === 'tarjeta' ? 'esa tarjeta' : 'esa cuenta'}`, 404);
-  const cambios = validarCambios(cuerpo, actual);
+  const pidePrincipal = cuerpo && Object.prototype.hasOwnProperty.call(cuerpo, 'es_principal');
+  const resto = { ...(cuerpo ?? {}) };
+  delete resto.es_principal;
+  const hayResto = Object.keys(resto).length > 0;
+  if (!hayResto && !pidePrincipal) throw fallo('cuentas', 'No mandaste ningún cambio válido (nombre, nombre_mostrar, banco, tipo, titular, ultimos4, activa o es_principal)');
+  if (hayResto) {
+  const cambios = validarCambios(resto, actual);
 
   // Los datos que identifican a la fila no pueden chocar con otra
   const tipo = cambios.tipo ?? actual.tipo;
@@ -302,9 +337,11 @@ export async function editar(id, cuerpo, familia) {
   );
   // Una cuenta desactivada deja de ser la predeterminada y suelta a sus tarjetas
   if (cambios.activa === 0) {
-    await query('UPDATE cuentas SET predeterminada = 0 WHERE id = ?', [id]);
+    await query('UPDATE cuentas SET predeterminada = 0, es_principal = 0 WHERE id = ?', [id]);
     await query('UPDATE cuentas SET cuenta_vinculada_id = NULL WHERE cuenta_vinculada_id = ?', [id]);
   }
+  }
+  if (pidePrincipal) await marcarPrincipal(id, cuerpo.es_principal === true);
   return obtenerFila(id);
 }
 
@@ -340,7 +377,7 @@ export async function borrar(id, familia) {
   const query = await consulta();
   const referencias = await contarReferencias(id);
   if (referencias > 0 || Number(fila.movimientos) > 0) {
-    await query('UPDATE cuentas SET activa = 0, predeterminada = 0, actualizado_en = CURRENT_TIMESTAMP WHERE id = ?', [id]);
+    await query('UPDATE cuentas SET activa = 0, predeterminada = 0, es_principal = 0, actualizado_en = CURRENT_TIMESTAMP WHERE id = ?', [id]);
     await query('UPDATE cuentas SET cuenta_vinculada_id = NULL WHERE cuenta_vinculada_id = ?', [id]);
     return { accion: 'desactivada' };
   }

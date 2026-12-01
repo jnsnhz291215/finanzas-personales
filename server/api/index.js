@@ -13,6 +13,7 @@ import { rutasMovimientos, rutasResumen, rutasCategorias, rutasCuotas, rutasDeud
 import { rutasCuentas, rutasTarjetas } from './cuentasApi.js';
 import { rutasCargas } from './cargasApi.js';
 import { rutasRespaldosIngreso, rutasIngresos, rutasArchivosFirmados } from './respaldosIngresoApi.js';
+import { rutasAhorros } from './ahorrosApi.js';
 
 /** Orígenes permitidos para CORS: APP_ORIGENES (separados por coma). Vacío = ningún origen de navegador (las apps nativas no usan CORS). */
 export function parsearOrigenes(valor) {
@@ -64,6 +65,7 @@ export function crearRouterApi({ env = process.env, deps }) {
   protegido.use('/cargas', rutasCargas());
   protegido.use('/respaldos-ingreso', rutasRespaldosIngreso());
   protegido.use('/ingresos', rutasIngresos());
+  protegido.use('/ahorros', rutasAhorros());
   protegido.use('/sistema', rutasSistema(deps));
   router.use(protegido);
 

@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS usuario (
 CREATE TABLE IF NOT EXISTS cuentas (
   id INT PRIMARY KEY AUTO_INCREMENT,
   nombre VARCHAR(150) NOT NULL,
-  tipo ENUM('cuenta_corriente', 'cuenta_vista', 'cuenta_ahorro', 'tarjeta_credito', 'tarjeta_debito', 'efectivo') NOT NULL,
+  tipo ENUM('cuenta_corriente', 'cuenta_vista', 'cuenta_ahorro', 'tarjeta_credito', 'tarjeta_debito', 'efectivo', 'ahorro') NOT NULL,
   banco VARCHAR(100),
   numero_cuenta VARCHAR(50),
   ultimos4 VARCHAR(4) NULL,
@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS cuentas (
   nombre_mostrar VARCHAR(150) NULL,
   origen VARCHAR(12) NOT NULL DEFAULT 'manual',
   cuenta_vinculada_id INT NULL,
+  historial_desde DATE NULL,
+  es_principal BOOLEAN NOT NULL DEFAULT FALSE,
   creado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   actualizado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT fk_cuenta_vinculada FOREIGN KEY (cuenta_vinculada_id) REFERENCES cuentas(id) ON DELETE SET NULL
@@ -93,6 +95,10 @@ CREATE TABLE IF NOT EXISTS movimientos (
   notas TEXT,
   archivo_respaldo VARCHAR(255) DEFAULT NULL,
   importado_de VARCHAR(255) DEFAULT NULL,
+  traspaso_id VARCHAR(36) NULL,
+  estado_calce VARCHAR(20) NULL,
+  hora VARCHAR(5) NULL,
+  huella VARCHAR(160) NULL,
   creado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   actualizado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   FOREIGN KEY (cuenta_id) REFERENCES cuentas(id) ON DELETE CASCADE,
@@ -333,4 +339,74 @@ CREATE TABLE IF NOT EXISTS sesiones_app (
   revocada TINYINT NOT NULL DEFAULT 0,
   UNIQUE KEY uq_sesiones_app_token (token_hash),
   INDEX idx_sesiones_app_activas (revocada, expira_en)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Ahorros por captura (Mercado Pago) y calce de traspasos. historial_desde y es_principal viven en cuentas.
+CREATE TABLE IF NOT EXISTS saldos_ahorro (
+  id INT PRIMARY KEY AUTO_INCREMENT,
+  cuenta_id INT NOT NULL,
+  fecha VARCHAR(10) NOT NULL,
+  saldo DECIMAL(15,2) NOT NULL,
+  origen VARCHAR(12) NOT NULL,
+  archivo VARCHAR(300) NULL,
+  hash VARCHAR(64) NULL,
+  nota VARCHAR(300) NULL,
+  creado BIGINT NOT NULL,
+  UNIQUE KEY uq_saldos_ahorro_hash (hash)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS movimientos_ahorro (
+  id INT PRIMARY KEY AUTO_INCREMENT,
+  cuenta_id INT NOT NULL,
+  fecha VARCHAR(10) NOT NULL,
+  monto DECIMAL(15,2) NOT NULL,
+  tipo VARCHAR(20) NOT NULL,
+  movimiento_id INT NULL,
+  nota VARCHAR(300) NULL,
+  creado BIGINT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS capturas_ahorro (
+  id INT PRIMARY KEY AUTO_INCREMENT,
+  cuenta_id INT NOT NULL,
+  tipo VARCHAR(20) NOT NULL,
+  fecha VARCHAR(10) NOT NULL,
+  archivo VARCHAR(300) NOT NULL,
+  hash VARCHAR(64) NOT NULL,
+  nota VARCHAR(300) NULL,
+  creado BIGINT NOT NULL,
+  UNIQUE KEY uq_capturas_ahorro_hash (hash)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS saldos_dia (
+  id INT PRIMARY KEY AUTO_INCREMENT,
+  cuenta_id INT NOT NULL,
+  fecha VARCHAR(10) NOT NULL,
+  saldo DECIMAL(15,2) NOT NULL,
+  etiqueta VARCHAR(20) NOT NULL,
+  captura_id INT NULL,
+  creado BIGINT NOT NULL,
+  UNIQUE KEY uq_saldos_dia (cuenta_id, fecha, etiqueta)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS alias_ahorro (
+  id INT PRIMARY KEY AUTO_INCREMENT,
+  tipo VARCHAR(20) NOT NULL,
+  texto VARCHAR(150) NOT NULL,
+  activo TINYINT NOT NULL DEFAULT 1,
+  UNIQUE KEY uq_alias_ahorro (tipo, texto)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS calces_rechazados (
+  id INT PRIMARY KEY AUTO_INCREMENT,
+  salida_id INT NOT NULL,
+  entrada_id INT NOT NULL,
+  motivo VARCHAR(40) NULL,
+  creado BIGINT NOT NULL,
+  UNIQUE KEY uq_calces_rechazados (salida_id, entrada_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS preferencias (
+  clave VARCHAR(60) PRIMARY KEY,
+  valor VARCHAR(200) NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

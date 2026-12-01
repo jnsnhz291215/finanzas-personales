@@ -84,6 +84,12 @@ class Resumen {
     this.ultimoSueldo,
     this.totalDebes,
     this.totalTeDeben,
+    this.avisoPrincipal,
+    this.cuentaPrincipal,
+    this.otrosAbonos,
+    this.ahorroTotal,
+    this.ahorroSinDatos = false,
+    this.muestraAhorro = false,
   });
 
   final String mes;
@@ -102,6 +108,12 @@ class Resumen {
   /// Lo que debes (saldos de los pagos por partes) y lo que te deben, como dos datos separados (null si la API no los trae).
   final num? totalDebes;
   final num? totalTeDeben;
+  final String? avisoPrincipal;
+  final String? cuentaPrincipal;
+  final num? otrosAbonos;
+  final num? ahorroTotal;
+  final bool ahorroSinDatos;
+  final bool muestraAhorro;
 
   factory Resumen.fromJson(Map<String, dynamic> j) => Resumen(
         mes: _txt(j['mes']) ?? '',
@@ -114,6 +126,12 @@ class Resumen {
         ultimoSueldo: UltimoIngreso.desde(j['ultimo_sueldo']),
         totalDebes: j['deudas'] is Map ? _num((j['deudas'] as Map)['debes']) : null,
         totalTeDeben: j['deudas'] is Map ? _num((j['deudas'] as Map)['te_deben']) : null,
+        avisoPrincipal: _txt(j['aviso_principal']),
+        cuentaPrincipal: j['cuenta_principal'] is Map ? _txt((j['cuenta_principal'] as Map)['nombre']) : null,
+        otrosAbonos: j['otros_abonos'] == null ? null : _num(j['otros_abonos']),
+        ahorroTotal: j['ahorro'] is Map && (j['ahorro'] as Map)['sin_datos'] != true ? _num((j['ahorro'] as Map)['saldo']) : null,
+        ahorroSinDatos: j['ahorro'] is Map && (j['ahorro'] as Map)['sin_datos'] == true,
+        muestraAhorro: j['ahorro'] is Map,
       );
 }
 
@@ -130,6 +148,8 @@ class Movimiento {
     this.cuentaDestino,
     this.tieneComprobante = false,
     this.esPrestamo = false,
+    this.traspasoId,
+    this.ahorroTipo,
   });
 
   final int id;
@@ -143,6 +163,8 @@ class Movimiento {
   final Cuenta? cuentaDestino;
   final bool tieneComprobante;
   final bool esPrestamo;
+  final String? traspasoId;
+  final String? ahorroTipo;
 
   bool get esCargo => tipo == 'cargo';
 
@@ -158,6 +180,8 @@ class Movimiento {
         cuentaDestino: j['cuenta_destino'] is Map ? Cuenta.fromJson(Map<String, dynamic>.from(j['cuenta_destino'] as Map)) : null,
         tieneComprobante: j['tiene_comprobante'] == true,
         esPrestamo: j['es_prestamo'] == true,
+        traspasoId: _txt(j['traspaso_id']),
+        ahorroTipo: j['ahorro'] is Map ? _txt((j['ahorro'] as Map)['tipo']) : null,
       );
 }
 
@@ -418,6 +442,7 @@ const tiposDeCuenta = {
   'cuenta_corriente': 'Cuenta corriente',
   'cuenta_vista': 'Cuenta vista',
   'cuenta_ahorro': 'Cuenta de ahorro',
+  'ahorro': 'Ahorro',
 };
 
 const tiposDeTarjeta = {
@@ -447,6 +472,8 @@ class CuentaItem {
     this.sugeridaCuentaNombre,
     this.movimientos = 0,
     this.tarjetas = const [],
+    this.esPrincipal = false,
+    this.historialDesde,
   });
 
   final int id;
@@ -472,6 +499,8 @@ class CuentaItem {
   final String? sugeridaCuentaNombre;
   final int movimientos;
   final List<CuentaItem> tarjetas;
+  final bool esPrincipal;
+  final String? historialDesde;
 
   bool get esAutomatica => origen == 'automatico';
 
@@ -498,6 +527,8 @@ class CuentaItem {
       sugeridaCuentaNombre: sugerida == null ? null : _txt(sugerida['nombre']),
       movimientos: _int(j['movimientos']),
       tarjetas: _lista(j['tarjetas']).map(CuentaItem.fromJson).toList(),
+      esPrincipal: j['es_principal'] == true,
+      historialDesde: _txt(j['historial_desde']),
     );
   }
 }
@@ -812,4 +843,81 @@ class DeteccionRespaldo {
       aviso: _txt(j['aviso']),
     );
   }
+}
+
+class PuntoAhorro {
+  const PuntoAhorro({required this.fecha, required this.saldo});
+  final String fecha;
+  final num saldo;
+  factory PuntoAhorro.fromJson(Map<String, dynamic> j) => PuntoAhorro(fecha: _txt(j['fecha']) ?? '', saldo: _num(j['saldo']));
+}
+
+class FilaCaptura {
+  const FilaCaptura({required this.nombre, this.etiqueta, this.monto, this.segura = true, this.duplicada = false});
+  final String nombre;
+  final String? etiqueta;
+  final num? monto;
+  final bool segura;
+  final bool duplicada;
+  factory FilaCaptura.fromJson(Map<String, dynamic> j) => FilaCaptura(
+        nombre: _txt(j['nombre']) ?? '',
+        etiqueta: _txt(j['etiqueta']),
+        monto: j['monto'] == null ? null : _num(j['monto']),
+        segura: j['segura'] != false,
+        duplicada: j['duplicada'] == true,
+      );
+}
+
+class VistaCaptura {
+  const VistaCaptura({
+    required this.tipo, required this.filas, this.saldoReserva, this.cuotaNueva = false, this.inseguras = 0, this.duplicadas = 0,
+  });
+  final String tipo;
+  final num? saldoReserva;
+  final bool cuotaNueva;
+  final int inseguras;
+  final int duplicadas;
+  final List<FilaCaptura> filas;
+  factory VistaCaptura.fromJson(Map<String, dynamic> j) => VistaCaptura(
+        tipo: _txt(j['tipo']) ?? 'desconocido',
+        saldoReserva: j['saldo_reserva'] == null ? null : _num(j['saldo_reserva']),
+        cuotaNueva: j['cuota_nueva'] == true,
+        inseguras: _int(j['inseguras']),
+        duplicadas: _int(j['duplicadas']),
+        filas: _lista(j['filas']).map(FilaCaptura.fromJson).toList(),
+      );
+}
+
+class CapturaAhorro {
+  const CapturaAhorro({required this.id, required this.cuentaId, required this.tipo, required this.fecha});
+  final int id;
+  final int cuentaId;
+  final String tipo;
+  final String fecha;
+  factory CapturaAhorro.fromJson(Map<String, dynamic> j) => CapturaAhorro(
+        id: _int(j['id']), cuentaId: _int(j['cuenta_id']), tipo: _txt(j['tipo']) ?? '', fecha: _txt(j['fecha']) ?? '',
+      );
+}
+
+class AhorrosVista {
+  const AhorrosVista({
+    required this.saldo, required this.sinDatos, this.variacion, this.rendimiento, this.historialDesde,
+    this.historial = const [], this.capturas = const [],
+  });
+  final num? saldo;
+  final bool sinDatos;
+  final num? variacion;
+  final num? rendimiento;
+  final String? historialDesde;
+  final List<PuntoAhorro> historial;
+  final List<CapturaAhorro> capturas;
+  factory AhorrosVista.fromJson(Map<String, dynamic> j) => AhorrosVista(
+        saldo: j['saldo'] == null ? null : _num(j['saldo']),
+        sinDatos: j['sin_datos'] == true || j['saldo'] == null,
+        variacion: j['variacion'] == null ? null : _num(j['variacion']),
+        rendimiento: j['rendimiento'] == null ? null : _num(j['rendimiento']),
+        historialDesde: _txt(j['historial_desde']),
+        historial: _lista(j['historial']).map(PuntoAhorro.fromJson).toList(),
+        capturas: _lista(j['capturas']).map(CapturaAhorro.fromJson).toList(),
+      );
 }

@@ -197,3 +197,5 @@ class MovimientosNotifier extends Notifier<MovimientosEstado> {
 }
 
 final movimientosProvider = NotifierProvider.autoDispose<MovimientosNotifier, MovimientosEstado>(MovimientosNotifier.new);
+
+final ahorrosProvider = FutureProvider.autoDispose<AhorrosVista>((ref) => ref.watch(repositorioProvider).ahorros());

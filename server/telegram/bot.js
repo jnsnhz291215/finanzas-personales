@@ -44,7 +44,8 @@ import { crearMantenimiento } from './mantenimientoBot.js';
 import { crearBorradoTotal } from './borradoTotalBot.js';
 import { crearCargasBot } from './cargasBot.js';
 import { crearRespaldosIngresoBot } from './respaldosIngresoBot.js';
-import { ultimos as ultimosIngresos, preguntaIngresoBase } from '../respaldosIngreso.js';
+import { crearAhorrosBot } from './ahorrosBot.js';
+import { ultimos as ultimosIngresos, preguntaIngresoBase, sueldoSirveDeBase } from '../respaldosIngreso.js';
 import { instalarBufferErrores } from './bufferErrores.js';
 import { crearLimpiar } from './limpiarBot.js';
 import { crearCuotasGestion } from './cuotasGestionBot.js';
@@ -121,6 +122,8 @@ let borradoTotal = null;
 let cargasBot = null;
 // Respaldos de ingresos (sueldo, abonos) y /sueldo (respaldosIngresoBot.js); se crea al iniciar el bot
 let respaldosIngreso = null;
+// Capturas de Mercado Pago, /ahorros y el aviso si pasan 30 días (ahorrosBot.js)
+let ahorros = null;
 let limpiar = null;
 let cuotasGestion = null;
 let deudas = null;
@@ -497,6 +500,9 @@ export async function iniciarBot() {
     cargasBot.iniciar();
     respaldosIngreso = crearRespaldosIngresoBot({ bot, enviar, editar, responderCallback, esc, esChatAutorizado, descargarBuffer });
     respaldosIngreso.configurarComandos();
+    ahorros = crearAhorrosBot({ bot, enviar, editar, responderCallback, esc, esChatAutorizado, descargarBuffer, chatId: () => allowedChatIds[0] ?? null });
+    ahorros.configurarComandos();
+    ahorros.iniciar();
     mantenimiento = crearMantenimiento({
       bot, enviar, editar, responderCallback, esc, esChatAutorizado,
       iniciarRestauracion: (chatId, messageId) => borradoTotal.iniciarRestauracion(chatId, messageId)
@@ -858,6 +864,11 @@ function configurarManejadores() {
       return;
     }
 
+    // Una captura con «ahorro», «mercado pago» o «mp»: movimientos y saldo de la reserva (con confirmación)
+    if ((msg.document || msg.photo) && msg.caption && ahorros && await ahorros.manejarEnvio(msg)) {
+      return;
+    }
+
     // Un archivo con «sueldo», «liquidación» o «abono»: se guarda como respaldo de ingreso (con confirmación)
     if ((msg.document || msg.photo) && msg.caption && respaldosIngreso && await respaldosIngreso.manejarEnvio(msg)) {
       return;
@@ -902,6 +913,10 @@ function configurarManejadores() {
     }
 
     // El monto de un respaldo de ingreso que no se pudo leer
+    if (msg.text && !msg.reply_to_message && ahorros && await ahorros.manejarTexto(msg)) {
+      return;
+    }
+
     if (msg.text && !msg.reply_to_message && respaldosIngreso && await respaldosIngreso.manejarTexto(msg)) {
       return;
     }
@@ -1100,6 +1115,10 @@ function configurarManejadores() {
     }
 
     // Botones de los respaldos de ingresos y de «usar el último sueldo como ingreso base»
+    if (ahorros && await ahorros.manejarCallback(cb, chatId, data)) {
+      return;
+    }
+
     if (respaldosIngreso && await respaldosIngreso.manejarCallback(cb, chatId, data)) {
       return;
     }
@@ -3249,6 +3268,8 @@ function textoResumenPlan(r) {
     `Disponible para gastar: ${montoPlan(r.disponible)}`,
     `Disponible por día: ${montoPlan(r.disponiblePorDia)} (quedan ${r.mes.diasRestantes} días)`
   ];
+  if (r.ahorroReal !== null && r.ahorroReal !== undefined) lineas.push(`Ahorro real: ${montoPlan(r.ahorroReal)}`);
+  if (r.variacionAhorro !== null && r.variacionAhorro !== undefined) lineas.push(`Variación del ahorro este mes: ${montoPlan(r.variacionAhorro)}`);
   if (r.alertas.length > 0) {
     lineas.push('', '<b>Alertas:</b>', ...r.alertas.map(a => `- ${esc(a.mensaje)}`));
   }
@@ -3260,7 +3281,8 @@ async function responderPlan(chatId) {
     const { resumen } = await obtenerPlan();
     // Si el mes no tiene ingresos pero hay un último sueldo, se sugiere usarlo como ingreso base
     const sinIngresos = resumen.alertas.some(a => a.codigo === 'sin_ingresos');
-    const sueldo = sinIngresos ? (await ultimosIngresos()).sueldo : null;
+    const candidato = sinIngresos ? (await ultimosIngresos()).sueldo : null;
+    const sueldo = candidato && await sueldoSirveDeBase(candidato) ? candidato : null;
     if (sueldo) {
       await enviar(chatId, `${textoResumenPlan(resumen)}\n\n${esc(preguntaIngresoBase(sueldo))}`, {
         reply_markup: { inline_keyboard: [[{ text: 'Usar como ingreso base', callback_data: 'rib_x' }], [{ text: 'Cerrar', callback_data: 'cerrar_x' }]] }

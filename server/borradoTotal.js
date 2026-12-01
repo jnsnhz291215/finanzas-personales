@@ -29,6 +29,13 @@ async function bd() {
 
 /** Tablas de datos que se vacían, en orden: los hijos antes que los padres (por las claves foráneas) */
 export const TABLAS_A_BORRAR = [
+  'saldos_dia',          // saldos de Mercado Pago (disponible) leídos de las capturas, para conciliar
+  'saldos_ahorro',       // anclas del saldo de ahorro (captura de la reserva o ingreso manual)
+  'movimientos_ahorro',  // depósitos, retiros y rendimientos; antes que movimientos, al que pueden apuntar
+  'capturas_ahorro',     // archivos de las capturas (Storage/finanzas/ahorros/)
+  'alias_ahorro',        // nombres configurables de la reserva y de Juan
+  'calces_rechazados',   // pares que el usuario dijo que no son el mismo traspaso
+  'preferencias',        // avisos ya enviados (por ejemplo, el recordatorio de captura)
   'respaldos_ingreso',   // liquidaciones y comprobantes de ingreso (sus archivos van en el storage, que también se vacía)
   'movimientos_en_espera',
   'cargas',
@@ -265,6 +272,7 @@ export async function borrarTodo({ origen = 'desconocido' } = {}) {
     let tablas;
     try {
       tablas = await borrarTablas(plan.borrar);
+      await (await import('./migracionAhorros.js')).sembrarSiFaltan();
     } catch (error) {
       registro(`falló el borrado de la base, se deshizo (${error.code ?? error.name})`);
       throw Object.assign(error, { paso: 'borrado', objeto: 'los datos' });

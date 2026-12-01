@@ -57,6 +57,7 @@ Future<void> _abrirFormulario(BuildContext context, WidgetRef ref, CuentasAgrupa
 void _refrescar(WidgetRef ref) {
   ref.invalidate(cuentasAgrupadasProvider);
   ref.invalidate(cuentasProvider);
+  ref.invalidate(resumenProvider);
 }
 
 class _Origen extends ConsumerWidget {
@@ -109,7 +110,10 @@ class _TarjetaCuenta extends StatelessWidget {
   }
 }
 
-enum _Accion { editar, vincular, desvincular, borrar }
+enum _Accion { editar, vincular, desvincular, borrar, principal }
+
+bool _puedeSerPrincipal(CuentaItem item) =>
+    !item.esTarjeta && item.tipo != 'ahorro' && item.tipo != 'cuenta_ahorro' && item.tipo != 'efectivo';
 
 class _FilaItem extends ConsumerWidget {
   const _FilaItem({required this.item, required this.datos, this.mostrarVinculo = false});
@@ -132,8 +136,17 @@ class _FilaItem extends ConsumerWidget {
 
     return Column(children: [
       ListTile(
-        leading: FaIcon(item.esTarjeta ? FontAwesomeIcons.creditCard : FontAwesomeIcons.buildingColumns, size: 18),
-        title: Text(item.etiqueta),
+        leading: FaIcon(
+          item.tipo == 'ahorro' ? FontAwesomeIcons.piggyBank : (item.esTarjeta ? FontAwesomeIcons.creditCard : FontAwesomeIcons.buildingColumns),
+          size: 18,
+        ),
+        title: Row(children: [
+          Flexible(child: Text(item.etiqueta, overflow: TextOverflow.ellipsis)),
+          if (item.esPrincipal) ...[
+            const SizedBox(width: 6),
+            FaIcon(FontAwesomeIcons.solidStar, size: 12, color: Theme.of(context).colorScheme.primary),
+          ],
+        ]),
         subtitle: Text(detalle),
         trailing: PopupMenuButton<_Accion>(
           tooltip: 'Acciones',
@@ -144,6 +157,7 @@ class _FilaItem extends ConsumerWidget {
             if (item.esTarjeta)
               PopupMenuItem(value: _Accion.vincular, child: Text(item.cuentaVinculadaId == null ? 'Vincular a cuenta' : 'Cambiar de cuenta')),
             if (item.esTarjeta && item.cuentaVinculadaId != null) const PopupMenuItem(value: _Accion.desvincular, child: Text('Desvincular')),
+            if (_puedeSerPrincipal(item) && !item.esPrincipal) const PopupMenuItem(value: _Accion.principal, child: Text('Marcar como principal')),
             if (item.tipo != 'efectivo') PopupMenuItem(value: _Accion.borrar, child: Text(item.movimientos > 0 ? 'Desactivar' : 'Eliminar')),
           ],
         ),
@@ -170,6 +184,8 @@ class _FilaItem extends ConsumerWidget {
         await _ejecutar(context, ref, () => ref.read(repositorioProvider).desvincularTarjeta(item.id), '${item.nombre} quedó sin cuenta.');
       case _Accion.borrar:
         await _borrar(context, ref);
+      case _Accion.principal:
+        await _ejecutar(context, ref, () => ref.read(repositorioProvider).marcarPrincipal(item.id), '${item.nombre} es tu cuenta principal.');
     }
   }
 
