@@ -187,6 +187,7 @@ export async function asignarGrupo(compraIds, grupoId) {
 export async function desagruparGrupo(grupoId) {
   const query = await consulta();
   await query('UPDATE compras_cuotas SET grupo_id = NULL WHERE grupo_id = ?', [grupoId]);
+  await query('UPDATE deudas SET grupo_id = NULL WHERE grupo_id = ?', [grupoId]);
   const [r] = await query('DELETE FROM grupos_cuotas WHERE id = ?', [grupoId]);
   return Number(r.affectedRows ?? 0) > 0;
 }
@@ -194,7 +195,10 @@ export async function desagruparGrupo(grupoId) {
 /** Borra los grupos que quedaron sin compras */
 export async function limpiarGruposVacios() {
   const query = await consulta();
-  await query('DELETE FROM grupos_cuotas WHERE id NOT IN (SELECT grupo_id FROM compras_cuotas WHERE grupo_id IS NOT NULL)');
+  await query(
+    `DELETE FROM grupos_cuotas WHERE id NOT IN (SELECT grupo_id FROM compras_cuotas WHERE grupo_id IS NOT NULL)
+       AND id NOT IN (SELECT grupo_id FROM deudas WHERE grupo_id IS NOT NULL)`
+  );
 }
 
 export async function fijarAliasCartola(id, aliasCartola) {

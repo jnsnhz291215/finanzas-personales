@@ -965,21 +965,18 @@ export function crearAdmin(ctx) {
 
     // /deudas
     comando(/^\/deudas(?:@\w+)?\s*$/i, async (chatId) => {
-      const pendientes = (await resumenDeudas()).filter(r => Math.abs(r.saldo) > 0.5).sort((a, b) => b.saldo - a.saldo);
+      // Solo lo que te deben. Lo que tú debes (cuotas y abonos libres, y los préstamos que debes) está en /cuotas, «Pagos por partes»
+      const pendientes = (await resumenDeudas()).filter(r => r.saldo > 0.5).sort((a, b) => b.saldo - a.saldo);
+      const pie = '\n\nLo que tú debes está en /cuotas.';
       if (pendientes.length > 0) {
         await enviar(chatId,
-          '<b>Deudas pendientes:</b>\n\n' +
-          pendientes
-            .map(r => `${esc(r.persona)}: ${r.saldo > 0 ? 'te debe' : 'le debes'} ${dinero(Math.abs(r.saldo))}`)
-            .join('\n') +
-          '\n\nRegistra un pago con /pago <persona> <monto>.',
+          '<b>Lo que te deben:</b>\n\n' +
+          pendientes.map(r => `${esc(r.persona)}: te debe ${dinero(r.saldo)}`).join('\n') +
+          '\n\nRegistra un pago con /pago <persona> <monto>.' + pie,
           { reply_markup: { inline_keyboard: [botonCerrar()] } }
         );
-      }
-      // Debajo, lo que tú debes con abonos libres (por ejemplo a tu mamá), con sus botones
-      const hayDeudas = ctx.enviarDeudasLibres ? await ctx.enviarDeudasLibres(chatId) : false;
-      if (pendientes.length === 0 && !hayDeudas) {
-        await enviar(chatId, 'No tienes deudas pendientes. Crea una escribiendo, por ejemplo: le debo 300 mil a mi mamá.');
+      } else {
+        await enviar(chatId, `Nadie te debe plata.${pie}`, { reply_markup: { inline_keyboard: [botonCerrar()] } });
       }
     });
 

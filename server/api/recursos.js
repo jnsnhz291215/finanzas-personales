@@ -19,10 +19,11 @@ import { ultimos as ultimosIngresos, preguntaIngresoBase } from '../respaldosIng
 import { insertarMovimiento } from '../movimientosDominio.js';
 import { eliminarRegistro } from '../registros.js';
 import { resolverTipos, requiereDestino } from '../tiposMovimiento.js';
-import { listarCompras, pagosRealesPorCompra, listarGrupos } from '../cuotas.js';
-import { detalleCompra, nombreDeCompra } from '../telegram/cuotas.js';
+
+import { nombreDeCompra } from '../telegram/cuotas.js';
 import { resumenDeudas } from '../deudas.js';
-import { listarDeudas, obtenerDeuda, listarAbonos, registrarAbono, registrarAbonoConTransferencia } from '../deudasLibres.js';
+import { obtenerDeuda, listarAbonos, registrarAbono, registrarAbonoConTransferencia, crearDeuda } from '../deudasLibres.js';
+import { listarPagosPorPartes, gruposConMiembros, resumenPago, totalesDeudas } from '../pagosPorPartes.js';
 
 async function consulta() {
   return (await import('../db.js')).query;
@@ -238,6 +239,7 @@ function rutasResumen() {
     res.json({
       mes: mesTexto,
       ultimo_sueldo: ultimoSueldo,
+      deudas: await totalesDeudas().catch(() => null),
       ingresos: totales.ingresos,
       gastos: totales.gastos,
       saldo: totales.saldo,
@@ -270,16 +272,35 @@ function rutasCategorias() {
 // Cuotas
 // ---------------------------------------------------------------------------
 
+/** Una compra o una deuda lista para la API: lo común de resumenPago() sin datos sensibles */
+const pagoPublico = (p) => ({
+  id: p.id,
+  modalidad: p.modalidad,
+  nombre: enmascararTexto(p.nombre),
+  nombre_real: enmascararTexto(p.nombre_real),
+  nombre_mostrar: enmascararTexto(p.nombre_mostrar),
+  acreedor: enmascararTexto(p.acreedor),
+  total: p.total,
+  pagado: p.pagado,
+  saldo: p.saldo,
+  terminada: p.terminada,
+  progreso: p.progreso,
+  proximo_pago: p.proximo_pago,
+  grupo_id: p.grupo_id,
+  fecha_inicio: p.fecha_inicio,
+  ultimo_pago: p.ultimo_pago
+});
+
 function rutasCuotas() {
   const router = express.Router();
-  router.get('/', ruta(async (_req, res) => {
-    const compras = await listarCompras({ incluirTerminadas: true });
-    const pagos = await pagosRealesPorCompra();
-    const grupos = await listarGrupos();
 
-    const detalles = compras.map(c => detalleCompra(c, pagos));
+  // Pagos por partes: las cuotas fijas (compras con tarjeta o con alguien) y los abonos libres (por ejemplo «le debo 300 mil a mi mamá»), cada uno con su modalidad
+  router.get('/', ruta(async (_req, res) => {
+    const todo = await listarPagosPorPartes();
+    const detalles = todo.detalles;
     const publicas = detalles.map(d => ({
       id: Number(d.compra.id),
+      modalidad: 'cuota_fija',
       nombre: nombreDeCompra(d.compra),
       nombre_real: d.compra.alias,
       nombre_mostrar: d.compra.nombre_mostrar ?? null,
@@ -296,18 +317,17 @@ function rutasCuotas() {
       dia_pago: d.compra.dia_pago ?? null
     }));
 
-    const gruposPublicos = grupos.map(g => {
-      const items = publicas.filter(c => c.grupo_id === g.id);
-      return {
-        id: g.id,
-        nombre: g.nombre,
-        acreedor: enmascararTexto(g.acreedor),
-        cuota_mensual: items.filter(c => !c.terminada).reduce((s, c) => s + c.monto_cuota, 0),
-        pagado: items.reduce((s, c) => s + c.pagado, 0),
-        se_debe: items.reduce((s, c) => s + c.se_debe, 0),
-        compras: items.map(c => c.id)
-      };
-    }).filter(g => g.compras.length > 0);
+    const gruposPublicos = (await gruposConMiembros(todo)).map(g => ({
+      id: g.id,
+      nombre: g.nombre,
+      acreedor: enmascararTexto(g.acreedor),
+      cuota_mensual: g.cuota_mensual,
+      pagado: g.pagado,
+      se_debe: g.saldo,
+      // `compras` (los ids de las cuotas fijas) se mantiene por compatibilidad; `miembros` trae las dos modalidades
+      compras: g.miembros.filter(m => m.modalidad === 'cuota_fija').map(m => m.id),
+      miembros: g.miembros
+    }));
 
     const porTitular = new Map();
     for (const c of publicas) {
@@ -316,13 +336,42 @@ function rutasCuotas() {
       t.se_debe += c.se_debe;
       porTitular.set(c.acreedor, t);
     }
+    const libres = todo.abonosLibres.map(pagoPublico);
     res.json({
+      // Lo de siempre (cuotas fijas), ahora con `modalidad: 'cuota_fija'`
       compras: publicas,
       grupos: gruposPublicos,
       titulares: [...porTitular.values()],
-      total: { pagado: publicas.reduce((s, c) => s + c.pagado, 0), se_debe: publicas.reduce((s, c) => s + c.se_debe, 0) }
+      total: { pagado: publicas.reduce((s, c) => s + c.pagado, 0), se_debe: publicas.reduce((s, c) => s + c.se_debe, 0) },
+      // Las dos modalidades con la misma forma (primero las cuotas fijas) y lo que se debe en total
+      abonos_libres: libres,
+      pagos: [...todo.cuotasFijas.map(pagoPublico), ...libres],
+      prestamos_que_debes: todo.prestamosQueDebes.map(p => ({ persona: enmascararTexto(p.persona), saldo: p.saldo })),
+      total_general: {
+        pagado: publicas.reduce((s, c) => s + c.pagado, 0) + libres.reduce((s, c) => s + c.pagado, 0),
+        se_debe: publicas.reduce((s, c) => s + c.se_debe, 0) + libres.reduce((s, c) => s + c.saldo, 0) + todo.prestamosQueDebes.reduce((s, p) => s + p.saldo, 0)
+      }
     });
   }));
+
+  // Crear un abono libre: { acreedor, total, nombre? } (por ejemplo «le debo 300 mil a mi mamá»)
+  router.post('/', ruta(async (req, res) => {
+    const b = req.body ?? {};
+    const acreedor = typeof b.acreedor === 'string' ? b.acreedor.trim() : '';
+    if (!acreedor || acreedor.length > 100) throw errorDeSolicitud('cuotas', 'acreedor es obligatorio (a quién le debes, máximo 100 caracteres)');
+    const total = Math.round(Number(b.total));
+    if (!Number.isFinite(total) || total <= 0 || total > 1e12) throw errorDeSolicitud('cuotas', 'total debe ser un número mayor que 0');
+    if (b.nombre !== undefined && b.nombre !== null && (typeof b.nombre !== 'string' || b.nombre.length > 200)) throw errorDeSolicitud('cuotas', 'nombre debe ser un texto de hasta 200 caracteres');
+    const creada = await crearDeuda({ acreedor, montoTotal: total, descripcion: b.nombre ? b.nombre.trim() : null, fecha: fechaHoySantiago() });
+    if (!creada.ok) throw errorDeSolicitud('cuotas', creada.error);
+    const deuda = await obtenerDeuda(creada.id);
+    res.status(201).json({ pago: pagoPublico(resumenPago({ ...deuda, modalidad: 'abono_libre' })) });
+  }));
+
+  // Los abonos de un pago por partes con abonos libres (el id es el de ese pago, tal como sale en `abonos_libres`)
+  router.get('/:id/abonos', ruta(verAbonos));
+  router.post('/:id/abonos', ruta(crearAbonoDeDeuda));
+
   return router;
 }
 
@@ -343,78 +392,82 @@ const deudaPublica = (d) => ({
   activa: d.activa
 });
 
+/** GET de los abonos de un pago por partes con abonos libres (también /deudas/:id/abonos, obsoleto) */
+async function verAbonos(req, res) {
+  const id = enteroPositivo(req.params.id, 'cuotas', 'id');
+  const deuda = await obtenerDeuda(id);
+  if (!deuda) throw errorDeSolicitud('cuotas', 'Ese pago por partes no existe', 404);
+  const abonos = await listarAbonos(id);
+  res.json({
+    deuda: deudaPublica(deuda),
+    pago: pagoPublico(resumenPago({ ...deuda, modalidad: 'abono_libre' })),
+    abonos: abonos.map(a => ({ id: a.id, monto: a.monto, fecha: a.fecha, movimiento_id: a.movimiento_id ? Number(a.movimiento_id) : null, con_comprobante: a.conArchivo }))
+  });
+}
+
+/**
+ * POST de un abono (también /deudas/:id/abonos, obsoleto). La transferencia es el gasto (un movimiento normal) y el abono solo la vincula a la deuda: sin
+ * crear_transferencia no crea ningún movimiento; con crear_transferencia crea el gasto y lo liga, en una transacción.
+ */
+async function crearAbonoDeDeuda(req, res) {
+  const id = enteroPositivo(req.params.id, 'cuotas', 'id');
+  const deuda = await obtenerDeuda(id);
+  if (!deuda) throw errorDeSolicitud('cuotas', 'Ese pago por partes no existe', 404);
+  if (!deuda.activa) throw errorDeSolicitud('cuotas', 'Ese pago por partes está cerrado', 409);
+
+  const b = req.body ?? {};
+  const monto = Math.round(Number(b.monto));
+  if (!Number.isFinite(monto) || monto <= 0 || monto > 1e12) throw errorDeSolicitud('cuotas', 'monto debe ser un número mayor que 0');
+  const fecha = b.fecha === undefined ? fechaHoySantiago() : b.fecha;
+  if (!fechaValida(fecha)) throw errorDeSolicitud('cuotas', 'fecha debe ser AAAA-MM-DD');
+  const actualizada = async () => {
+    const d = await obtenerDeuda(id);
+    return { deuda: deudaPublica(d), pago: pagoPublico(resumenPago({ ...d, modalidad: 'abono_libre' })) };
+  };
+
+  if (b.crear_transferencia === true) {
+    if (b.movimiento_id !== undefined && b.movimiento_id !== null) {
+      throw errorDeSolicitud('cuotas', 'Usa crear_transferencia o movimiento_id, no los dos');
+    }
+    const cuentaId = enteroPositivo(b.cuenta_id, 'cuotas', 'cuenta_id (crear_transferencia la exige)');
+    const descripcion = `Transferencia a ${deuda.acreedor} (abono a deuda)`;
+    const categoriaId = (await categoriaPorReglas(descripcion))?.id ?? null;
+    const r = await registrarAbonoConTransferencia({ deuda, cuentaId, monto, fecha, categoriaId });
+    if (!r.ok) throw errorDeSolicitud('cuotas', r.error, r.estado ?? 400);
+    res.status(201).json({
+      abono: { id: r.abonoId, monto, fecha, movimiento_id: r.movimientoId },
+      movimiento: await movimientoPorId(r.movimientoId),
+      ...(await actualizada())
+    });
+    return;
+  }
+
+  let movimientoId = null;
+  if (b.movimiento_id !== undefined && b.movimiento_id !== null) {
+    movimientoId = enteroPositivo(b.movimiento_id, 'cuotas', 'movimiento_id');
+    const mov = await movimientoPorId(movimientoId);
+    if (!mov) throw errorDeSolicitud('cuotas', 'La transferencia (movimiento_id) no existe', 404);
+    if (mov.tipo !== 'cargo') throw errorDeSolicitud('cuotas', 'Solo un cargo (la transferencia) puede abonarse a una deuda');
+  }
+  const r = await registrarAbono({ deudaId: id, movimientoId, monto, fecha });
+  if (!r.ok) throw errorDeSolicitud('cuotas', r.error, 409);
+  res.status(201).json({ abono: { id: r.id, monto, fecha, movimiento_id: movimientoId }, ...(await actualizada()) });
+}
+
 function rutasDeudas() {
   const router = express.Router();
 
-  // Primero lo que te deben (préstamos que hiciste) y después lo que debes (deudas con abonos libres y saldos a favor de otros)
+  // Solo lo que te deben (préstamos que hiciste). Lo que tú debes está en /cuotas («Pagos por partes»), también los préstamos que debes.
   router.get('/', ruta(async (_req, res) => {
-    const resumen = (await resumenDeudas()).filter(r => Math.abs(r.saldo) > 0.5);
-    const teDeben = resumen.filter(r => r.saldo > 0).sort((a, b) => b.saldo - a.saldo)
+    const resumen = (await resumenDeudas()).filter(r => r.saldo > 0.5);
+    const teDeben = resumen.sort((a, b) => b.saldo - a.saldo)
       .map(r => ({ tipo: 'prestamo', persona: enmascararTexto(r.persona), saldo: r.saldo, prestado: r.movimientos, pagado: r.pagos }));
-    const prestamosQueDebes = resumen.filter(r => r.saldo < 0)
-      .map(r => ({ tipo: 'prestamo', persona: enmascararTexto(r.persona), saldo: Math.abs(r.saldo) }));
-    const libres = (await listarDeudas()).map(deudaPublica);
-    res.json({
-      te_deben: teDeben,
-      debes: [...libres, ...prestamosQueDebes],
-      total_te_deben: teDeben.reduce((s, d) => s + d.saldo, 0),
-      total_debes: libres.reduce((s, d) => s + d.pendiente, 0) + prestamosQueDebes.reduce((s, d) => s + d.saldo, 0)
-    });
+    res.json({ te_deben: teDeben, total_te_deben: teDeben.reduce((s, d) => s + d.saldo, 0) });
   }));
 
-  router.get('/:id/abonos', ruta(async (req, res) => {
-    const id = enteroPositivo(req.params.id, 'deudas', 'id');
-    const deuda = await obtenerDeuda(id);
-    if (!deuda) throw errorDeSolicitud('deudas', 'Esa deuda no existe', 404);
-    const abonos = await listarAbonos(id);
-    res.json({
-      deuda: deudaPublica(deuda),
-      abonos: abonos.map(a => ({ id: a.id, monto: a.monto, fecha: a.fecha, movimiento_id: a.movimiento_id ? Number(a.movimiento_id) : null, con_comprobante: a.conArchivo }))
-    });
-  }));
-
-  // Abono: la transferencia es el gasto (un movimiento normal) y el abono solo la vincula a la deuda. No crea ningún movimiento.
-  router.post('/:id/abonos', ruta(async (req, res) => {
-    const id = enteroPositivo(req.params.id, 'deudas', 'id');
-    const deuda = await obtenerDeuda(id);
-    if (!deuda) throw errorDeSolicitud('deudas', 'Esa deuda no existe', 404);
-    if (!deuda.activa) throw errorDeSolicitud('deudas', 'Esa deuda está cerrada', 409);
-
-    const b = req.body ?? {};
-    const monto = Math.round(Number(b.monto));
-    if (!Number.isFinite(monto) || monto <= 0 || monto > 1e12) throw errorDeSolicitud('deudas', 'monto debe ser un número mayor que 0');
-    const fecha = b.fecha === undefined ? fechaHoySantiago() : b.fecha;
-    if (!fechaValida(fecha)) throw errorDeSolicitud('deudas', 'fecha debe ser AAAA-MM-DD');
-
-    // crear_transferencia: true crea también el movimiento de gasto (con la misma función de alta del bot) y lo liga, todo en una transacción
-    if (b.crear_transferencia === true) {
-      if (b.movimiento_id !== undefined && b.movimiento_id !== null) {
-        throw errorDeSolicitud('deudas', 'Usa crear_transferencia o movimiento_id, no los dos');
-      }
-      const cuentaId = enteroPositivo(b.cuenta_id, 'deudas', 'cuenta_id (crear_transferencia la exige)');
-      const descripcion = `Transferencia a ${deuda.acreedor} (abono a deuda)`;
-      const categoriaId = (await categoriaPorReglas(descripcion))?.id ?? null;
-      const r = await registrarAbonoConTransferencia({ deuda, cuentaId, monto, fecha, categoriaId });
-      if (!r.ok) throw errorDeSolicitud('deudas', r.error, r.estado ?? 400);
-      res.status(201).json({
-        abono: { id: r.abonoId, monto, fecha, movimiento_id: r.movimientoId },
-        movimiento: await movimientoPorId(r.movimientoId),
-        deuda: deudaPublica(await obtenerDeuda(id))
-      });
-      return;
-    }
-
-    let movimientoId = null;
-    if (b.movimiento_id !== undefined && b.movimiento_id !== null) {
-      movimientoId = enteroPositivo(b.movimiento_id, 'deudas', 'movimiento_id');
-      const mov = await movimientoPorId(movimientoId);
-      if (!mov) throw errorDeSolicitud('deudas', 'La transferencia (movimiento_id) no existe', 404);
-      if (mov.tipo !== 'cargo') throw errorDeSolicitud('deudas', 'Solo un cargo (la transferencia) puede abonarse a una deuda');
-    }
-    const r = await registrarAbono({ deudaId: id, movimientoId, monto, fecha });
-    if (!r.ok) throw errorDeSolicitud('deudas', r.error, 409);
-    res.status(201).json({ abono: { id: r.id, monto, fecha, movimiento_id: movimientoId }, deuda: deudaPublica(await obtenerDeuda(id)) });
-  }));
+  // OBSOLETO: los abonos ahora se leen y se crean en /cuotas/:id/abonos; estos dos se mantienen como alias por compatibilidad
+  router.get('/:id/abonos', ruta(verAbonos));
+  router.post('/:id/abonos', ruta(crearAbonoDeDeuda));
 
   return router;
 }

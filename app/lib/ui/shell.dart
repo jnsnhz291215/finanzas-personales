@@ -15,7 +15,7 @@ class _Destino {
 const _destinos = [
   _Destino(FontAwesomeIcons.chartPie, 'Resumen'),
   _Destino(FontAwesomeIcons.receipt, 'Movimientos'),
-  _Destino(FontAwesomeIcons.creditCard, 'Cuotas'),
+  _Destino(FontAwesomeIcons.coins, 'Pagos por partes'),
   _Destino(FontAwesomeIcons.handHoldingDollar, 'Deudas'),
   _Destino(FontAwesomeIcons.wallet, 'Cuentas'),
   _Destino(FontAwesomeIcons.fileArrowUp, 'Carga'),
@@ -124,9 +124,14 @@ class _BarraSuperior extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Row(children: [
               Text('Finanzas', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
-              const SizedBox(width: 24),
-              for (var i = 0; i < ultimo; i++) _boton(context, i),
-              const Spacer(),
+              const SizedBox(width: 16),
+              // Con tantas secciones los botones pueden no caber: se desplazan, y Ajustes queda fijo a la derecha
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(children: [for (var i = 0; i < ultimo; i++) _boton(context, i)]),
+                ),
+              ),
               _boton(context, ultimo),
             ]),
           ),

@@ -226,6 +226,22 @@ if (MOTOR_ELEGIDO === 'mariadb') {
   }
 
   /**
+   * Migración idempotente (MariaDB): «Pagos por partes». Las deudas con abonos libres (tabla deudas: lo que tú debes) son la modalidad 'abono_libre' y las
+   * compras en cuotas la 'cuota_fija'; no se movió ni se copió ninguna fila (ver pagosPorPartes.js). Lo único que cambia es deudas.grupo_id, para que
+   * una deuda también pueda ir en un grupo (grupos_cuotas) como las compras.
+   */
+  async function migrarPagosPorPartes(connection) {
+    const [filas] = await connection.query(
+      `SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'deudas' AND COLUMN_NAME = 'grupo_id'`
+    );
+    if (filas.length === 0) {
+      await connection.query('ALTER TABLE deudas ADD COLUMN grupo_id INT NULL');
+      const [n] = await connection.query('SELECT COUNT(*) AS n FROM deudas');
+      console.log(`✓ Pagos por partes: ${n[0].n} deuda(s) ya son abono_libre; filas movidas: 0`);
+    }
+  }
+
+  /**
    * Migración idempotente (MariaDB): respaldos_ingreso (liquidaciones de sueldo, comprobantes de abono y capturas de la app del banco). El archivo vive
    * en Storage/respaldos_ingreso/AAAA/MM/; `hash` evita guardar dos veces el mismo; `rut` va siempre enmascarado y de las cuentas solo los últimos 4.
    */
@@ -648,6 +664,7 @@ if (MOTOR_ELEGIDO === 'mariadb') {
         await migrarGastoFijoDestinatario(connection);
         await migrarEdicionCuentas(connection);
         await migrarCuentasTarjetas(connection);
+        await migrarPagosPorPartes(connection);
         await asegurarClaveCompraCuota(connection);
         
         const [usuarios] = await connection.query('SELECT * FROM usuario LIMIT 1');

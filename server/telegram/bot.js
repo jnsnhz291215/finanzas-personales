@@ -356,12 +356,13 @@ export async function iniciarBot() {
 
     admin = crearAdmin({
       bot, enviar, editar, responderCallback, esc, esChatAutorizado, formatearMonto,
-      // /deudas: debajo de lo que te deben, lo que tú debes con sus abonos (deudasBot.js)
-      enviarDeudasLibres: (chatId) => deudas?.enviarDeudas(chatId) ?? false
+      // /deudas ya no muestra lo que tú debes: está en /cuotas (Pagos por partes)
     });
     admin.configurarComandos();
 
     cuotas = crearCuotas({
+      // /cuotas: debajo de las cuotas fijas, los abonos libres (lo que debes en abonos) con sus botones (deudasBot.js)
+      enviarAbonosLibres: (chatId) => deudas?.enviarDeudas(chatId) ?? false,
       bot,
       enviar,
       editar,

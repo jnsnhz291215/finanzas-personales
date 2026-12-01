@@ -5,7 +5,8 @@
  *   «abono 20 mil a la deuda de mi mamá»                             abono
  *   «le transferí 50 mil a mi mamá de una cuota, son 50 de 300.000 que me quedan»
  *   (foto o PDF con esas frases como caption: el archivo queda de comprobante del movimiento y del abono)
- *   /deudas                                                          lo que te deben (préstamos) y, debajo, lo que debes con sus abonos
+ *   /cuotas (debajo de las cuotas fijas)                              lo que debes con abonos libres, con sus abonos
+ *   /deudas                                                          solo lo que te deben (préstamos)
  *
  * Regla: la transferencia es el gasto (un movimiento normal, que registra el flujo de siempre con su confirmación Guardar) y el abono solo la
  * vincula a la deuda; nunca se crea un segundo movimiento, así que /plan y los gastos no cuentan doble.
@@ -135,6 +136,31 @@ export function crearDeudas(ctx) {
       return true;
     }
 
+    // «son 50 de 300.000»: sin decir a quién, se busca la deuda por su total (o por lo que queda) y, si no calza una sola, se pregunta
+    if (r.persona === null) {
+      const activas = await listarDeudas();
+      let candidatas = activas.filter(d => d.monto_total === r.deTotal || Math.round(d.pendiente) === r.deTotal);
+      if (candidatas.length === 0) candidatas = activas;
+      if (candidatas.length === 0) {
+        await enviar(chatId, 'No tienes pagos por partes con abonos libres. Créalo con «le debo 300 mil a mi mamá» y vuelve a mandar el abono.', { reply_markup: { inline_keyboard: [botonCerrar()] } });
+        return true;
+      }
+      if (candidatas.length === 1) {
+        await iniciarAbono(chatId, msg, { ...r, persona: candidatas[0].acreedor }, candidatas[0], archivo);
+        return true;
+      }
+      const key = guardarPendiente({ chatId, msg, r, archivo });
+      await enviar(chatId, `¿A cuál de tus pagos por partes va el abono de ${dinero(r.monto)}?`, {
+        reply_markup: {
+          inline_keyboard: [
+            ...candidatas.slice(0, 8).map(d => [{ text: `${nombreDeuda(d)} · pendiente ${dinero(d.pendiente)}`.slice(0, 60), callback_data: `dls_${key}_${d.id}` }]),
+            [{ text: 'Cancelar', callback_data: `dlz_${key}` }]
+          ]
+        }
+      });
+      return true;
+    }
+
     // Abono
     const deuda = await buscarDeudaDePersona(r.persona);
     if (deuda) {
@@ -231,7 +257,7 @@ export function crearDeudas(ctx) {
       [{ text: `Alias ${i + 1}`, callback_data: `dla_${d.id}` }, { text: `Cerrar deuda ${i + 1}`, callback_data: `dlx_${d.id}` }]
     ]);
     await enviar(chatId,
-      '<b>Lo que debes (con abonos libres):</b>\n\n' + deudas.map((d, i) => `${i + 1}. ${lineaDeuda(d)}`).join('\n') +
+      '<b>Abonos libres (lo que debes):</b>\n\n' + deudas.map((d, i) => `${i + 1}. ${lineaDeuda(d)}`).join('\n') +
       `\n\nTotal pendiente: ${dinero(total)}`,
       { reply_markup: { inline_keyboard: conCerrar(filas) } }
     );
@@ -259,7 +285,7 @@ export function crearDeudas(ctx) {
   // -------------------------------------------------------------------------
 
   async function manejarCallback(cb, chatId, data) {
-    const m = /^dl([cobvnaxybrz])_(.+)$/.exec(data);
+    const m = /^dl([cobvnaxybrzs])_(.+)$/.exec(data);
     if (!m) return false;
     if (!esChatAutorizado(chatId)) {
       await responderCallback(cb.id, { text: 'No autorizado' });
@@ -305,7 +331,7 @@ export function crearDeudas(ctx) {
         }
         await responderCallback(cb.id, {});
         await enviar(chatId,
-          `¿Cerrar la deuda con <b>${esc(nombreDeuda(deuda))}</b>? Pendiente ${dinero(deuda.pendiente)}. Deja de aparecer en /deudas; los abonos se conservan.`,
+          `¿Cerrar la deuda con <b>${esc(nombreDeuda(deuda))}</b>? Pendiente ${dinero(deuda.pendiente)}. Deja de aparecer en /cuotas; los abonos se conservan.`,
           { reply_markup: { inline_keyboard: [[{ text: 'Sí, cerrar', callback_data: `dly_${deuda.id}` }, { text: 'Cancelar', callback_data: 'dlz_x' }]] } }
         );
         return true;
@@ -333,7 +359,7 @@ export function crearDeudas(ctx) {
       if (tipo === 'c') {
         const creada = await crearDeuda({ acreedor: r.persona, montoTotal: r.total, fecha: fechaHoySantiago() });
         await editar(
-          creada.ok ? `Listo: creé la deuda con <b>${esc(creada.acreedor)}</b> por ${dinero(r.total)}. Mírala en /deudas.` : esc(creada.error),
+          creada.ok ? `Listo: creé la deuda con <b>${esc(creada.acreedor)}</b> por ${dinero(r.total)}. Mírala en /cuotas (Pagos por partes).` : esc(creada.error),
           { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [botonCerrar()] } }
         );
         return true;
@@ -356,6 +382,18 @@ export function crearDeudas(ctx) {
         );
         const deuda = opcion.abonar ? await obtenerDeuda(creada.id) : null;
         await registrarTransferencia(chatId, msg, { persona: creada.acreedor, monto: r.monto, deuda, archivo });
+        return true;
+      }
+
+      // «son 50 de 300.000»: se eligió a cuál pago por partes va
+      if (tipo === 's') {
+        const deuda = await obtenerDeuda(Number(partes?.[2]));
+        if (!deuda) {
+          await editar('Esa deuda ya no existe.', { chat_id: chatId, message_id: messageId });
+          return true;
+        }
+        await editar(`Va a <b>${esc(nombreDeuda(deuda))}</b>.`, { chat_id: chatId, message_id: messageId });
+        await iniciarAbono(chatId, msg, { ...r, persona: deuda.acreedor }, deuda, archivo);
         return true;
       }
 

@@ -5,6 +5,7 @@
  *   "abono 20 mil a la deuda de mi mamá"                           -> abono
  *   "le transferí 50 mil a mi mamá de una cuota, son 50 de 300.000 que me quedan"   -> abono; quedaban 300.000 antes (quedan 250.000)
  *   "le transferí 50 mil a mi mamá, me quedan 300 mil"             -> abono; ambiguo: ¿300.000 antes o después?
+ *   "son 50 de 300.000"                                            -> abono de 50 mil a la deuda de 300.000 (sin decir a quién: se busca por el total)
  *
  * Una transferencia a alguien solo se trata como abono si el mensaje habla de una cuota, un abono, una deuda o de lo que queda: sin eso
  * es una transferencia normal y sigue su camino.
@@ -42,12 +43,23 @@ export function interpretarDeuda(texto) {
     return monto ? { tipo: 'abono', persona: nombreDePersona(m[2]), monto, esTransferencia: false } : null;
   }
 
+  // "son 50 de 300.000" (sin decir a quién): un abono a la deuda que calce con ese total. Un número chico se lee en miles ("50" = 50.000).
+  m = new RegExp(String.raw`^son\s+${MONTO}\s+de\s+${MONTO}(?:\s+(?:que\s+)?(?:me\s+)?quedan?)?\s*[.!]?$`, 'iu').exec(original);
+  if (m) {
+    // Un número suelto («50») no lo entiende analizarMonto: se lee tal cual y más abajo se interpreta en miles
+    const simple = (t) => (/^\$?\s*\d[\d.,]*$/.test(String(t).trim()) ? Number(String(t).replace(/[^\d]/g, '')) : null);
+    let monto = aMonto(m[1]) ?? simple(m[1]);
+    const deTotal = aMonto(m[2]) ?? simple(m[2]);
+    if (monto && monto < 1000 && deTotal && deTotal >= 10000) monto *= 1000;
+    return monto && deTotal && monto <= deTotal ? { tipo: 'abono', persona: null, monto, deTotal, esTransferencia: false } : null;
+  }
+
   // "le transferí 50 mil a mi mamá de una cuota, son 50 de 300.000 que me quedan"
   m = new RegExp(String.raw`^(?:le\s+)?(?:transfer[ií]|deposit[eé]|pagu[eé]|abon[eé])\s+(?:de\s+)?${MONTO}\s+a\s+${PERSONA}(?=[\s,.;:!?]|$)(.*)$`, 'iu').exec(original);
   if (!m) return null;
   const monto = aMonto(m[1]);
   const resto = m[3] ?? '';
-  const habla = /\b(?:cuota|abono|abon[eé]|deuda|quedan?|queda)\b/i.test(resto);
+  const habla = /\b(?:cuota|abono|abon[eé]|deuda|debo|quedan?|queda)\b/i.test(resto);
   if (!monto || !habla) return null;
 
   const r = { tipo: 'abono', persona: nombreDePersona(m[2]), monto, esTransferencia: true };

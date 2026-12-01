@@ -111,6 +111,18 @@ class _ContenidoResumen extends StatelessWidget {
           )),
         ]);
       }),
+      // Lo que debes (saldos de los pagos por partes) y lo que te deben: dos datos separados
+      if (resumen.totalDebes != null && resumen.totalTeDeben != null)
+        Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: LayoutBuilder(builder: (context, c) {
+            final ancho = c.maxWidth >= 520 ? (c.maxWidth - 12) / 2 : c.maxWidth;
+            return Wrap(spacing: 12, runSpacing: 12, children: [
+              SizedBox(width: ancho, child: DatoGrande(etiqueta: 'Debes', valor: clp(resumen.totalDebes!), color: colorGasto(context), icono: FontAwesomeIcons.coins)),
+              SizedBox(width: ancho, child: DatoGrande(etiqueta: 'Te deben', valor: clp(resumen.totalTeDeben!), color: colorIngreso(context), icono: FontAwesomeIcons.handHoldingDollar)),
+            ]);
+          }),
+        ),
       if (plan != null && plan['disponible'] != null) ...[
         const TituloSeccion('Plan de ahorro'),
         Card(

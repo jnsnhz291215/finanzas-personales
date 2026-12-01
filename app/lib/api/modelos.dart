@@ -82,6 +82,8 @@ class Resumen {
     required this.tarjetas,
     this.plan,
     this.ultimoSueldo,
+    this.totalDebes,
+    this.totalTeDeben,
   });
 
   final String mes;
@@ -97,6 +99,10 @@ class Resumen {
   /// El último sueldo guardado (null si todavía no hay).
   final UltimoIngreso? ultimoSueldo;
 
+  /// Lo que debes (saldos de los pagos por partes) y lo que te deben, como dos datos separados (null si la API no los trae).
+  final num? totalDebes;
+  final num? totalTeDeben;
+
   factory Resumen.fromJson(Map<String, dynamic> j) => Resumen(
         mes: _txt(j['mes']) ?? '',
         ingresos: _num(j['ingresos']),
@@ -106,6 +112,8 @@ class Resumen {
         tarjetas: _lista(j['tarjetas']).map(Tarjeta.fromJson).toList(),
         plan: j['plan'] is Map ? Map<String, dynamic>.from(j['plan'] as Map) : null,
         ultimoSueldo: UltimoIngreso.desde(j['ultimo_sueldo']),
+        totalDebes: j['deudas'] is Map ? _num((j['deudas'] as Map)['debes']) : null,
+        totalTeDeben: j['deudas'] is Map ? _num((j['deudas'] as Map)['te_deben']) : null,
       );
 }
 
@@ -259,9 +267,25 @@ class TitularCuotas {
 }
 
 class Cuotas {
-  const Cuotas({required this.compras, required this.grupos, required this.titulares, required this.totalPagado, required this.totalSeDebe});
+  const Cuotas({
+    required this.compras,
+    required this.grupos,
+    required this.titulares,
+    required this.totalPagado,
+    required this.totalSeDebe,
+    this.abonosLibres = const [],
+    this.prestamosQueDebes = const [],
+    this.totalGeneralSeDebe = 0,
+  });
 
   final List<Compra> compras;
+
+  /// Los pagos por partes con abonos libres y los préstamos que debes.
+  final List<PagoLibre> abonosLibres;
+  final List<PrestamoQueDebes> prestamosQueDebes;
+
+  /// Lo que se debe en total: cuotas fijas, abonos libres y préstamos que debes.
+  final num totalGeneralSeDebe;
   final List<GrupoCuotas> grupos;
   final List<TitularCuotas> titulares;
   final num totalPagado;
@@ -275,6 +299,9 @@ class Cuotas {
       titulares: _lista(j['titulares']).map(TitularCuotas.fromJson).toList(),
       totalPagado: _num(total['pagado']),
       totalSeDebe: _num(total['se_debe']),
+      abonosLibres: _lista(j['abonos_libres']).map(PagoLibre.fromJson).toList(),
+      prestamosQueDebes: _lista(j['prestamos_que_debes']).map(PrestamoQueDebes.fromJson).toList(),
+      totalGeneralSeDebe: _num((j['total_general'] is Map ? (j['total_general'] as Map)['se_debe'] : null) ?? total['se_debe']),
     );
   }
 }
@@ -292,58 +319,66 @@ class TeDeben {
       TeDeben(persona: _txt(j['persona']) ?? '', saldo: _num(j['saldo']), prestado: _num(j['prestado']), pagado: _num(j['pagado']));
 }
 
-/// Algo que debes: una deuda con abonos libres (`deuda_libre`, con id y abonos) o un saldo de un préstamo (`prestamo`).
-class Debes {
-  const Debes({
-    required this.tipo,
-    this.id,
+/// Un pago por partes con abonos libres (por ejemplo «le debo 300 mil a mi mamá»): lo que debes, con sus abonos. Viene de `abonos_libres` de GET /cuotas.
+class PagoLibre {
+  const PagoLibre({
+    required this.id,
     required this.persona,
     this.descripcion,
     required this.montoTotal,
     required this.abonado,
     required this.pendiente,
     this.ultimoAbono,
+    this.terminada = false,
   });
 
-  final String tipo;
-  final int? id;
+  final int id;
+
+  /// A quién se le debe.
   final String persona;
+
+  /// El nombre con que lo llamas (nombre_mostrar), si le pusiste uno.
   final String? descripcion;
   final num montoTotal;
   final num abonado;
   final num pendiente;
   final String? ultimoAbono;
+  final bool terminada;
 
-  bool get esDeudaLibre => tipo == 'deuda_libre' && id != null;
+  double get progreso => montoTotal <= 0 ? 0.0 : (abonado / montoTotal).clamp(0, 1).toDouble();
 
-  factory Debes.fromJson(Map<String, dynamic> j) {
-    final esLibre = j['tipo'] == 'deuda_libre';
-    return Debes(
-      tipo: _txt(j['tipo']) ?? 'prestamo',
-      id: j['id'] == null ? null : _int(j['id']),
-      persona: _txt(j['persona']) ?? '',
-      descripcion: _txt(j['descripcion']),
-      montoTotal: _num(esLibre ? j['monto_total'] : j['saldo']),
-      abonado: _num(j['abonado']),
-      pendiente: _num(esLibre ? j['pendiente'] : j['saldo']),
-      ultimoAbono: _txt(j['ultimo_abono']),
-    );
-  }
+  factory PagoLibre.fromJson(Map<String, dynamic> j) => PagoLibre(
+        id: _int(j['id']),
+        persona: _txt(j['acreedor']) ?? _txt(j['nombre_real']) ?? '',
+        descripcion: _txt(j['nombre_mostrar']),
+        montoTotal: _num(j['total']),
+        abonado: _num(j['pagado']),
+        pendiente: _num(j['saldo']),
+        ultimoAbono: _txt(j['ultimo_pago']),
+        terminada: j['terminada'] == true,
+      );
 }
 
+/// Un préstamo que debes (saldo a favor de otra persona): solo se muestra.
+class PrestamoQueDebes {
+  const PrestamoQueDebes({required this.persona, required this.saldo});
+
+  final String persona;
+  final num saldo;
+
+  factory PrestamoQueDebes.fromJson(Map<String, dynamic> j) => PrestamoQueDebes(persona: _txt(j['persona']) ?? '', saldo: _num(j['saldo']));
+}
+
+/// Lo que te deben (préstamos que hiciste). Lo que tú debes está en [Cuotas] (Pagos por partes).
 class Deudas {
-  const Deudas({required this.teDeben, required this.debes, required this.totalTeDeben, required this.totalDebes});
+  const Deudas({required this.teDeben, required this.totalTeDeben});
 
   final List<TeDeben> teDeben;
-  final List<Debes> debes;
   final num totalTeDeben;
-  final num totalDebes;
 
   factory Deudas.fromJson(Map<String, dynamic> j) => Deudas(
         teDeben: _lista(j['te_deben']).map(TeDeben.fromJson).toList(),
-        debes: _lista(j['debes']).map(Debes.fromJson).toList(),
         totalTeDeben: _num(j['total_te_deben']),
-        totalDebes: _num(j['total_debes']),
       );
 }
 

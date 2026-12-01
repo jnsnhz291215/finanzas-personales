@@ -154,6 +154,7 @@ export async function inicializarDB() {
 
     // Migración: cuentas y tarjetas (origen, cuenta vinculada y nombre para mostrar)
     migrarCuentasTarjetas(database);
+    migrarPagosPorPartes(database);
 
     // Insertar categorías por defecto
     const categorias = [
@@ -413,6 +414,20 @@ function migrarBotonesTemporales(database) {
     );
     CREATE INDEX IF NOT EXISTS idx_botones_temporales_vence ON botones_temporales(vence_en);
   `);
+}
+
+/**
+ * Migración idempotente (SQLite): «Pagos por partes». Las deudas con abonos libres (tabla deudas: lo que tú debes) son la modalidad 'abono_libre' y las
+ * compras en cuotas la 'cuota_fija'; no se movió ni se copió ninguna fila (ver pagosPorPartes.js). Lo único que cambia es deudas.grupo_id, para que una
+ * deuda también pueda ir en un grupo (grupos_cuotas) como las compras.
+ */
+function migrarPagosPorPartes(database) {
+  const columnas = database.prepare('PRAGMA table_info(deudas)').all().map(c => c.name);
+  if (!columnas.includes('grupo_id')) {
+    database.exec('ALTER TABLE deudas ADD COLUMN grupo_id INTEGER');
+    const n = database.prepare('SELECT COUNT(*) AS n FROM deudas').get().n;
+    console.log(`✓ Pagos por partes: ${n} deuda(s) ya son abono_libre; filas movidas: 0`);
+  }
 }
 
 /**

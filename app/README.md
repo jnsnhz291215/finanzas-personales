@@ -3,11 +3,11 @@
 App de Finanzas para web (PWA instalable), y lista para compilar a Android, macOS y Windows sin cambiar código. Consume la API REST `/api/v1` del servidor
 (ver [`../docs/API.md`](../docs/API.md)); el bot de Telegram sigue siendo el canal principal y no cambia.
 
-- Material 3, claro u oscuro según el sistema. Navegación abajo en celular y *navigation rail* a la izquierda en pantallas anchas (≥ 720 px).
+- Material 3, claro u oscuro según el sistema. Navegación según el ancho: barra superior con las secciones desde 900 px y, en celular y tablet, un AppBar con menú y un Drawer.
 - Estado con Riverpod, navegación con go_router, cliente HTTP con Dio, tokens en `flutter_secure_storage`, montos en CLP (`intl`, `es_CL`) e iconos de
   Font Awesome.
-- Pantallas: login (código por Telegram), resumen del mes, movimientos (scroll infinito, filtros, alta y borrado), cuotas (con nombre mostrado y grupos),
-  deudas (te deben / debes, con abonos), carga (chat para subir cartolas y texto, con arrastrar y soltar en escritorio), respaldos de ingresos (último sueldo y abono, lista por mes, subir con lo detectado para confirmar), cuentas y tarjetas (pestañas Manual y Automático, con alta, edición, vínculos y desactivación) y ajustes
+- Pantallas: login (código por Telegram), resumen del mes, movimientos (scroll infinito, filtros, alta y borrado), pagos por partes (en cuotas y abonos libres, con progreso, nombre mostrado y grupos),
+  deudas (solo lo que te deben), carga (chat para subir cartolas y texto, con arrastrar y soltar en escritorio), respaldos de ingresos (último sueldo y abono, lista por mes, subir con lo detectado para confirmar), cuentas y tarjetas (pestañas Manual y Automático, con alta, edición, vínculos y desactivación) y ajustes
   (cerrar sesión, versión y la zona peligrosa para borrar todos los datos).
 
 ## Requisitos
@@ -95,5 +95,5 @@ lib/
 Lo que a la app le falta del backend (no se implementó aquí):
 
 - **No se puede deshacer una eliminación desde la API** (el historial existe, pero el deshacer solo se hace desde Telegram); por eso la app avisa antes de borrar.
-- **No hay endpoints para crear deudas, renombrar o agrupar cuotas ni cerrar deudas**: esas acciones siguen siendo de Telegram.
+- **No hay endpoints para crear cuotas fijas, renombrar o agrupar pagos por partes ni cerrar un abono libre** (sí para crear un abono libre y registrar abonos): el resto sigue siendo de Telegram.
 - **La API no lista los pagos de cada compra en cuotas**, así que no se puede mostrar su detalle.

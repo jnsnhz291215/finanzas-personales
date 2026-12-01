@@ -98,16 +98,20 @@ export function crearCuotas(ctx) {
     // Todas: activas y terminadas, de todos los titulares
     const todas = await listarCompras({ incluirTerminadas: true });
     if (todas.length === 0) {
-      await enviar(chatId,
-        'No tienes compras en cuotas.\n\nCrea una con: /cuotas nueva mac 12 cuotas de 85 mil tía, pagadas 6'
-      );
+      // Sin cuotas fijas pueden haber abonos libres (pagos por partes)
+      const hayLibres = ctx.enviarAbonosLibres ? await ctx.enviarAbonosLibres(chatId) : false;
+      if (!hayLibres) {
+        await enviar(chatId,
+          'No tienes pagos por partes.\n\nCuotas fijas: /cuotas nueva mac 12 cuotas de 85 mil tía, pagadas 6\nAbonos libres: escribe «le debo 300 mil a mi mamá»'
+        );
+      }
       return;
     }
     const hoy = fechaHoySantiago();
     const titulares = await resumenMensualPorTitular(hoy);
     const activas = todas.filter(c => !detalleCompra(c).terminada);
     const lineas = [
-      '<b>Compras en cuotas</b>',
+      '<b>Pagos por partes: en cuotas</b>',
       '',
       ...lineasListaCuotas(todas, await pagosRealesPorCompra(), dinero, esc, await listarGrupos()),
       ...(titulares.length > 0 ? ['', '<b>Este mes, por titular:</b>', ...lineasPorTitular(titulares, dinero, esc)] : []),
@@ -131,6 +135,8 @@ export function crearCuotas(ctx) {
           }
         : undefined);
     }
+    // Después de las cuotas fijas, los abonos libres (lo que debes en abonos de cualquier monto)
+    await ctx.enviarAbonosLibres?.(chatId);
   }
 
   // -------------------------------------------------------------------------

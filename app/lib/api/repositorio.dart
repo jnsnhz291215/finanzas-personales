@@ -84,7 +84,7 @@ class Repositorio {
   Future<Deudas> deudas() async => Deudas.fromJson(await _api.get('/deudas'));
 
   Future<List<Abono>> abonos(int deudaId) async {
-    final j = await _api.get('/deudas/$deudaId/abonos');
+    final j = await _api.get('/cuotas/$deudaId/abonos');
     final lista = j['abonos'];
     return lista is List ? lista.whereType<Map>().map((e) => Abono.fromJson(Map<String, dynamic>.from(e))).toList() : <Abono>[];
   }
@@ -123,13 +123,18 @@ class Repositorio {
     int? cuentaId,
     int? movimientoId,
   }) async {
-    await _api.post('/deudas/$deudaId/abonos', cuerpo: {
+    await _api.post('/cuotas/$deudaId/abonos', cuerpo: {
       'monto': monto,
       if (fecha != null) 'fecha': fechaApi(fecha),
       if (crearTransferencia) 'crear_transferencia': true,
       if (crearTransferencia) 'cuenta_id': cuentaId,
       if (!crearTransferencia) 'movimiento_id': ?movimientoId,
     });
+  }
+
+  /// Crea un pago por partes con abonos libres («le debo 300 mil a mi mamá»).
+  Future<void> crearAbonoLibre({required String acreedor, required num total, String? nombre}) async {
+    await _api.post('/cuotas', cuerpo: {'acreedor': acreedor, 'total': total, 'nombre': ?nombre});
   }
 
   // Respaldos de ingresos

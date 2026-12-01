@@ -29,11 +29,11 @@ export const COMANDOS = [
   { seccion: 'Finanzas', nombre: 'buscar', uso: '<texto o mes>', ejemplo: '/buscar uber octubre', descripcion: 'Buscar movimientos' },
   { seccion: 'Finanzas', nombre: 'gastos', ejemplo: '/gastos', descripcion: 'Gastos del mes por categoría y uso de tus tarjetas de crédito' },
   { seccion: 'Finanzas', nombre: 'plan', uso: '[config | ingreso <monto> | 50 30 20]', ejemplo: '/plan ingreso 1500000', descripcion: 'Plan de ahorro del mes: cuánto puedes gastar', menu: 2, menuDescripcion: 'Mi plan de ahorro del mes' },
-  { seccion: 'Finanzas', nombre: 'deudas', ejemplo: '/deudas', descripcion: 'Lo que te deben y, debajo, lo que debes con sus abonos (por ejemplo «le debo 300 mil a mi mamá»)' },
+  { seccion: 'Finanzas', nombre: 'deudas', ejemplo: '/deudas', descripcion: 'Solo lo que te deben (préstamos). Lo que tú debes está en /cuotas' },
   { seccion: 'Finanzas', nombre: 'pago', uso: '<persona> <monto>', ejemplo: '/pago Pedro 20 mil', descripcion: 'Registrar el pago de una deuda' },
 
   // Cuotas y fijos
-  { seccion: 'Cuotas y fijos', nombre: 'cuotas', uso: '[nueva ... | cartola ...]', ejemplo: '/cuotas', descripcion: 'Todas tus compras en cuotas (activas y terminadas) por titular', menu: 4, menuDescripcion: 'Mis compras en cuotas' },
+  { seccion: 'Cuotas y fijos', nombre: 'cuotas', uso: '[nueva ... | cartola ...]', ejemplo: '/cuotas', descripcion: 'Pagos por partes: tus compras en cuotas fijas (por titular) y, debajo, lo que debes en abonos libres. Escribe «le debo 300 mil a mi mamá», «le transferí 50 mil a mi mamá de lo que le debo» o «son 50 de 300.000»', menu: 4, menuDescripcion: 'Mis pagos por partes' },
   { seccion: 'Cuotas y fijos', nombre: 'renombrarcuota', alias: ['renombrar'], uso: '<compra> [valor de la cuota] a <nombre nuevo>', ejemplo: '/renombrarcuota Apple 21.749 a AppleCare', descripcion: 'Cambiar el nombre con que se muestra una compra en cuotas (el real sigue emparejando con las cartolas)' },
   { seccion: 'Cuotas y fijos', nombre: 'cuotaspagadas', uso: '<compra> [valor de la cuota] <cuántas van>', ejemplo: '/cuotaspagadas Mac 6', descripcion: 'Fijar a mano cuántas cuotas van pagadas de una compra (también: «del Mac van 6 pagadas»)' },
   { seccion: 'Cuotas y fijos', nombre: 'agruparcuotas', uso: '[<compra> y <compra> como <grupo> | desagrupar <grupo>]', ejemplo: '/agruparcuotas Apple 202.332 y Apple 21.749 como Mac', descripcion: 'Juntar compras en cuotas en un grupo con su total (solo visual)' },

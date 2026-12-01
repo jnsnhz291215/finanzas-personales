@@ -52,7 +52,7 @@ function normalizarFila(f) {
 export async function listarDeudas({ incluirCerradas = false } = {}) {
   const query = await consulta();
   const [filas] = await query(
-    `SELECT d.id, d.acreedor, d.descripcion, d.alias, d.monto_total, d.fecha_inicio, d.activa,
+    `SELECT d.id, d.acreedor, d.descripcion, d.alias, d.monto_total, d.fecha_inicio, d.activa, d.grupo_id,
             COALESCE((SELECT SUM(a.monto) FROM abonos a WHERE a.deuda_id = d.id), 0) AS abonado,
             (SELECT MAX(a.fecha) FROM abonos a WHERE a.deuda_id = d.id) AS ultimo_abono
      FROM deudas d ${incluirCerradas ? '' : 'WHERE d.activa = 1'} ORDER BY d.acreedor, d.id`

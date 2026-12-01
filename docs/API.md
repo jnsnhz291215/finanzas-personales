@@ -139,6 +139,8 @@ curl -H "Authorization: Bearer $TOKEN" "http://192.168.0.10:3010/api/v1/resumen?
 
 `plan` es el resumen del plan de ahorro del mes (el mismo del bot), o `null` si no está configurado.
 
+`deudas` trae, como dos datos separados, `debes` (la suma de los saldos de los pagos por partes —cuotas fijas, abonos libres y préstamos que debes—) y `te_deben` (lo que otros te deben): `"deudas": { "debes": 760000, "te_deben": 100000 }`.
+
 ### `GET /api/v1/movimientos`
 
 Paginado y con filtros: `desde`, `hasta` (AAAA-MM-DD), `categoria_id` (o `ninguna`), `cuenta_id`, `tipo` (`cargo`|`abono`), `tipo_movimiento`, `q` (texto en la descripción), `pagina` (desde 1) y `por_pagina` (máx. 100, por defecto 25).
@@ -164,42 +166,85 @@ Un movimiento, con la misma forma: `{ "movimiento": { ... } }`. `404` si no exis
 
 ### `GET /api/v1/cuotas`
 
-Compras en cuotas (activas y terminadas) con el **nombre mostrado** (`nombre`), el nombre real (`nombre_real`, el que empareja con las cartolas), sus grupos y totales por titular. `pagado` = el mayor entre los pagos vinculados y cuotas pagadas × cuota.
+**Pagos por partes**: todo lo que pagas en partes, con un campo `modalidad`:
+
+- `cuota_fija`: compras en cuotas (con tarjeta o con alguien; activas y terminadas), con el **nombre mostrado** (`nombre`), el nombre real (`nombre_real`, el que empareja con las cartolas), sus grupos y totales por titular. `pagado` = el mayor entre los pagos vinculados y cuotas pagadas × cuota.
+- `abono_libre`: lo que le debes a una persona y pagas con abonos de cualquier monto (por ejemplo «le debo 300 mil a mi mamá»; antes estaba en `/deudas`).
+
+Lo que otros te deben (préstamos) **no** está aquí: sigue en `GET /deudas`. Los préstamos que debes (saldo a favor de otra persona) salen en `prestamos_que_debes`, solo de lectura.
 
 ```json
 {
   "compras": [{
-    "id": 1, "nombre": "Mac", "nombre_real": "Apple", "nombre_mostrar": "Mac", "acreedor": "Valeska",
+    "id": 1, "modalidad": "cuota_fija", "nombre": "Mac", "nombre_real": "Apple", "nombre_mostrar": "Mac", "acreedor": "Valeska",
     "monto_cuota": 202332, "total_cuotas": 12, "cuotas_pagadas": 7, "cuotas_restantes": 5,
     "pagado": 1416324, "se_debe": 1011660, "terminada": false, "grupo_id": 5, "fecha_inicio": null, "dia_pago": null
   }],
-  "grupos": [{ "id": 5, "nombre": "Mac", "acreedor": "Valeska", "cuota_mensual": 224081, "pagado": 1568567, "se_debe": 1120405, "compras": [1, 2] }],
+  "grupos": [{ "id": 5, "nombre": "Mac", "acreedor": "Valeska", "cuota_mensual": 224081, "pagado": 1568567, "se_debe": 1120405, "compras": [1, 2],
+               "miembros": [{ "id": 1, "modalidad": "cuota_fija" }, { "id": 2, "modalidad": "cuota_fija" }] }],
   "titulares": [{ "titular": "Valeska", "pagado": 1568567, "se_debe": 1120405 }],
-  "total": { "pagado": 1568567, "se_debe": 1120405 }
+  "total": { "pagado": 1568567, "se_debe": 1120405 },
+  "abonos_libres": [{
+    "id": 1, "modalidad": "abono_libre", "nombre": "Préstamo del auto", "nombre_real": "Mamá", "nombre_mostrar": "Préstamo del auto", "acreedor": "Mamá",
+    "total": 300000, "pagado": 80000, "saldo": 220000, "terminada": false,
+    "progreso": { "tipo": "monto", "actual": 80000, "total": 300000, "porcentaje": 27 }, "proximo_pago": null, "grupo_id": null, "fecha_inicio": "2026-11-01", "ultimo_pago": "2026-11-20"
+  }],
+  "pagos": [ "las dos modalidades con la misma forma: primero las cuota_fija y después las abono_libre" ],
+  "prestamos_que_debes": [{ "persona": "Ana", "saldo": 30000 }],
+  "total_general": { "pagado": 1648567, "se_debe": 1370405 }
 }
 ```
 
-### `GET /api/v1/deudas`
+- `compras` y `total` son lo de siempre (solo cuotas fijas, ahora con `modalidad`); `abonos_libres`, `pagos`, `prestamos_que_debes` y `total_general` son nuevos.
+- **Forma común** de cada elemento de `pagos`: `id`, `modalidad`, `nombre`, `nombre_real`, `nombre_mostrar`, `acreedor`, `total`, `pagado`, `saldo`, `terminada`, `progreso` (`{ tipo: "cuotas", actual: 7, total: 12, porcentaje }` o `{ tipo: "monto", ... }`), `proximo_pago` (`{ numero, monto, fecha }` en una cuota fija con cuotas por pagar; `null` en un abono libre), `grupo_id`, `fecha_inicio` y `ultimo_pago`. En una cuota fija `total` = `pagado` + `saldo`.
+- **Nombre mostrado y grupos** valen para las dos modalidades: en un abono libre `nombre_mostrar` es el nombre que le pusiste a la deuda. Los grupos (`grupos_cuotas`) pueden incluir abonos libres: `miembros` trae `{ id, modalidad }` de cada uno (los ids de cuota fija y de abono libre son independientes, por eso va la modalidad).
 
-Primero lo que te deben (`te_deben`: préstamos que hiciste) y después lo que debes (`debes`: deudas con abonos libres y saldos a favor de otros).
+### `POST /api/v1/cuotas`
 
-```json
-{
-  "te_deben": [{ "tipo": "prestamo", "persona": "Pedro", "saldo": 20000, "prestado": 50000, "pagado": 30000 }],
-  "debes": [{ "tipo": "deuda_libre", "id": 1, "persona": "Mamá", "descripcion": null, "monto_total": 300000, "abonado": 50000, "pendiente": 250000, "ultimo_abono": "2026-11-20", "fecha_inicio": "2026-11-01", "activa": true }],
-  "total_te_deben": 20000,
-  "total_debes": 250000
-}
+Crea un pago por partes con abonos libres: `acreedor` (a quién le debes) y `total` obligatorios; `nombre` opcional. Responde `201` con `{ "pago": {...} }` (la forma común de arriba). Las cuotas fijas siguen creándose desde Telegram.
+
+```bash
+curl -X POST http://192.168.0.10:3010/api/v1/cuotas -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{ "acreedor": "mi mamá", "total": 300000, "nombre": "Préstamo del auto" }'
 ```
 
-### `GET /api/v1/deudas/:id/abonos`
+### `GET /api/v1/cuotas/:id/abonos`
+
+Los abonos de un abono libre (`:id` es el de `abonos_libres`):
 
 ```json
 {
   "deuda": { "tipo": "deuda_libre", "id": 1, "persona": "Mamá", "monto_total": 300000, "abonado": 50000, "pendiente": 250000 },
+  "pago": { "id": 1, "modalidad": "abono_libre", "nombre": "Mamá", "total": 300000, "pagado": 50000, "saldo": 250000 },
   "abonos": [{ "id": 1, "monto": 50000, "fecha": "2026-11-20", "movimiento_id": 14, "con_comprobante": true }]
 }
 ```
+
+### `POST /api/v1/cuotas/:id/abonos`
+
+Registra un abono a un abono libre. **La transferencia es el gasto** (un movimiento normal) y el abono solo la vincula al pago: sin `crear_transferencia` nunca crea un movimiento, así que no se cuenta doble en `/plan` ni en los gastos. Campos: `monto` (obligatorio), `fecha` (AAAA-MM-DD, hoy por defecto) y una de estas dos opciones: `movimiento_id` (liga una transferencia ya registrada) o `crear_transferencia: true` con `cuenta_id` (crea el gasto con la misma función del bot y lo liga, todo en una transacción). Responde `201` con `{ abono, deuda, pago }` (y `movimiento` si creó la transferencia).
+
+```bash
+curl -X POST http://192.168.0.10:3010/api/v1/cuotas/1/abonos -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{ "monto": 50000, "crear_transferencia": true, "cuenta_id": 1 }'
+```
+
+Errores típicos: `404` si el pago, la cuenta o la transferencia no existen, `409` si está cerrado o esa transferencia ya está abonada, `400` si falta `cuenta_id` con `crear_transferencia`.
+
+### `GET /api/v1/deudas`
+
+**Solo lo que te deben** (préstamos que hiciste). Lo que tú debes (cuotas, abonos libres y préstamos que debes) está en `GET /cuotas`. Los campos `debes` y `total_debes` que traía esta respuesta ya no existen.
+
+```json
+{
+  "te_deben": [{ "tipo": "prestamo", "persona": "Pedro", "saldo": 20000, "prestado": 50000, "pagado": 30000 }],
+  "total_te_deben": 20000
+}
+```
+
+### `GET /api/v1/deudas/:id/abonos` (obsoleto)
+
+**Obsoleto**: usa `GET /cuotas/:id/abonos`. Se mantiene como alias por compatibilidad y responde lo mismo (el `:id` es el del abono libre). Lo mismo vale para `POST /deudas/:id/abonos`, que ahora es un alias de `POST /cuotas/:id/abonos`.
 
 ### `GET /api/v1/cuentas`
 
@@ -254,9 +299,9 @@ Elimina el movimiento con el mismo efecto que en el bot: si era el pago de una c
 { "ok": true, "eliminado": 2, "historial_id": 7 }
 ```
 
-### `POST /api/v1/deudas/:id/abonos`
+### `POST /api/v1/deudas/:id/abonos` (obsoleto)
 
-Registra un abono a una deuda con abonos libres. **La transferencia es el gasto** (un movimiento normal) y el abono solo la vincula a la deuda: este endpoint nunca crea un movimiento, así que no se cuenta doble en `/plan` ni en los gastos. Para ligarlo a la transferencia, crea primero el movimiento (`POST /movimientos`) y pasa su id en `movimiento_id`; sin él, el abono queda «sin transferencia ligada». Campos: `monto` (obligatorio), `fecha` y `movimiento_id` (opcionales).
+**Obsoleto**: usa `POST /cuotas/:id/abonos` (misma lógica y mismos campos; este es solo un alias por compatibilidad). Registra un abono a una deuda con abonos libres. **La transferencia es el gasto** (un movimiento normal) y el abono solo la vincula a la deuda: este endpoint nunca crea un movimiento, así que no se cuenta doble en `/plan` ni en los gastos. Para ligarlo a la transferencia, crea primero el movimiento (`POST /movimientos`) y pasa su id en `movimiento_id`; sin él, el abono queda «sin transferencia ligada». Campos: `monto` (obligatorio), `fecha` y `movimiento_id` (opcionales).
 
 ```bash
 curl -X POST http://192.168.0.10:3010/api/v1/deudas/1/abonos -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
