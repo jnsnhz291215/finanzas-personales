@@ -142,14 +142,52 @@ class _Lista extends StatelessWidget {
   }
 }
 
-class _FilaCompra extends StatelessWidget {
+class _FilaCompra extends ConsumerWidget {
   const _FilaCompra({required this.compra, this.dentroDeGrupo = false});
 
   final Compra compra;
   final bool dentroDeGrupo;
 
+  /// «Dato clave a buscar»: al calzar pagos se buscan primero los movimientos cuya glosa o destinatario lo contenga. Vacío lo quita.
+  Future<void> _editarDato(BuildContext context, WidgetRef ref) async {
+    final controlador = TextEditingController(text: compra.datoClave ?? '');
+    final dato = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Dato clave a buscar'),
+        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(compra.nombre, style: Theme.of(ctx).textTheme.titleSmall),
+          const SizedBox(height: 8),
+          TextField(
+            controller: controlador,
+            autofocus: true,
+            maxLength: 100,
+            decoration: const InputDecoration(
+              labelText: 'Por ejemplo Vivian',
+              helperText: 'Se buscan primero los movimientos cuya glosa o destinatario lo contenga, sin importar mayúsculas ni tildes. Vacío: todo funciona como siempre.',
+              helperMaxLines: 3,
+            ),
+          ),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, controlador.text.trim()), child: const Text('Guardar')),
+        ],
+      ),
+    );
+    controlador.dispose();
+    if (dato == null) return;
+    try {
+      await ref.read(repositorioProvider).editarDatoClaveDeCuota(compra.id, dato);
+      ref.invalidate(cuotasProvider);
+      if (context.mounted) avisar(context, dato.isEmpty ? 'Dato clave quitado' : 'Dato clave guardado');
+    } catch (e) {
+      if (context.mounted) avisar(context, ApiError.desde(e).causa);
+    }
+  }
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final tema = Theme.of(context);
     final cabecera = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Row(children: [
@@ -168,6 +206,14 @@ class _FilaCompra extends StatelessWidget {
       Text(
         'Cuota ${clp(compra.montoCuota)} · pagado ${clp(compra.pagado)}${compra.terminada ? '' : ' · se debe ${clp(compra.seDebe)}'}',
         style: tema.textTheme.bodySmall,
+      ),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton.icon(
+          onPressed: () => _editarDato(context, ref),
+          icon: const FaIcon(FontAwesomeIcons.magnifyingGlass, size: 12),
+          label: Text(compra.datoClave == null ? 'Dato clave a buscar' : 'Dato clave: ${compra.datoClave}'),
+        ),
       ),
     ]);
     // Las compras que salen de una cartola muestran el estado de cada cuota (pagada con su fecha y su movimiento, facturada, impaga o futura)

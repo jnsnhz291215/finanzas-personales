@@ -18,7 +18,7 @@ async function consulta() {
 }
 
 const COLUMNAS = `id, alias, alias_cartola, nombre_mostrar, grupo_id, acreedor, monto_total, monto_cuota, total_cuotas,
-  cuotas_pagadas, fecha_inicio, dia_pago, terminada, activa, cuenta_id`;
+  cuotas_pagadas, fecha_inicio, dia_pago, terminada, activa, cuenta_id, dato_clave`;
 
 function normalizarFila(f) {
   return {
@@ -151,6 +151,17 @@ export async function renombrarCompra(id, nombre) {
     'UPDATE compras_cuotas SET nombre_mostrar = ?, actualizado_en = CURRENT_TIMESTAMP WHERE id = ?',
     [limpio || null, id]
   );
+  return resultado.affectedRows > 0;
+}
+
+/**
+ * El «dato clave a buscar» de una compra en cuotas (por ejemplo «Vivian»): al calzar pagos se buscan primero los movimientos cuya glosa o destinatario lo
+ * contenga. Con texto vacío se quita y todo funciona como antes.
+ */
+export async function fijarDatoClave(id, texto) {
+  const limpio = String(texto ?? '').replace(/\s+/g, ' ').trim().slice(0, 100);
+  const query = await consulta();
+  const [resultado] = await query('UPDATE compras_cuotas SET dato_clave = ?, actualizado_en = CURRENT_TIMESTAMP WHERE id = ?', [limpio || null, id]);
   return resultado.affectedRows > 0;
 }
 

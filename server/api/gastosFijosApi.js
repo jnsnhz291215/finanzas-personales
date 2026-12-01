@@ -35,7 +35,9 @@ function publico(g) {
     mes_inicio: g.mes_inicio,
     // La glosa con que se reconoce en las cartolas (si no hay, se usa el nombre)
     glosa: enmascararTexto(g.palabras_clave ?? null),
+    // La persona a quien se le paga o se le transfiere (opcional) y el «dato clave a buscar» (opcional): con ellos se buscan los pagos en las cartolas
     destinatario: enmascararTexto(g.destinatario ?? null),
+    dato_clave: enmascararTexto(g.dato_clave ?? null),
     activo: g.activo,
     aplica: g.aplica,
     estado: g.estado,
@@ -103,7 +105,8 @@ export function rutasGastosFijos() {
     const mezcla = {
       nombre: actual.nombre, monto: actual.monto, dia_pago: actual.dia_pago, categoria_id: actual.categoria_id, cuenta_id: actual.cuenta_id,
       palabras_clave: actual.palabras_clave, frecuencia: actual.frecuencia, mes_inicio: actual.mes_inicio, monto_aproximado: actual.monto_aproximado,
-      ...Object.fromEntries(Object.entries(b).filter(([k]) => ['nombre', 'monto', 'dia_pago', 'categoria_id', 'cuenta_id', 'palabras_clave', 'frecuencia', 'mes_inicio', 'monto_aproximado'].includes(k)))
+      dato_clave: actual.dato_clave,
+      ...Object.fromEntries(Object.entries(b).filter(([k]) => ['nombre', 'monto', 'dia_pago', 'categoria_id', 'cuenta_id', 'palabras_clave', 'frecuencia', 'mes_inicio', 'monto_aproximado', 'dato_clave', 'destinatario'].includes(k)))
     };
     // Un gasto que pasa a no ser mensual cuenta desde este mes, salvo que se diga otro
     if (mezcla.frecuencia !== 'mensual' && !mezcla.mes_inicio) mezcla.mes_inicio = Number(fechaHoySantiago().slice(5, 7));

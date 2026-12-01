@@ -55,7 +55,7 @@ const CODIGOS_TIPO = {
 };
 const TIPO_POR_CODIGO = Object.fromEntries(Object.entries(CODIGOS_TIPO).map(([tipo, codigo]) => [codigo, tipo]));
 
-const NOMBRES_CAMPO_FIJO = { m: 'el monto', d: 'el día de pago', p: 'las palabras clave', n: 'el nombre' };
+const NOMBRES_CAMPO_FIJO = { m: 'el monto', d: 'el día de pago', p: 'las palabras clave', n: 'el nombre', k: 'el dato clave a buscar (por ejemplo Vivian)', a: 'a quién se le paga (una persona)' };
 
 export function crearAdmin(ctx) {
   const { bot, enviar, editar, responderCallback, esc, esChatAutorizado, formatearMonto } = ctx;
@@ -564,7 +564,8 @@ export function crearAdmin(ctx) {
     return `${prefijo}<b>${esc(f.nombre)}</b> - ${dinero(f.monto)}` +
       `${f.dia_pago ? ` - día ${f.dia_pago}` : ''}` +
       `${f.destinatario ? ` - se paga a ${esc(f.destinatario)}` : ''}` +
-      `${f.palabras_clave ? ` - palabras: ${esc(f.palabras_clave)}` : ''}`;
+      `${f.palabras_clave ? ` - palabras: ${esc(f.palabras_clave)}` : ''}` +
+      `${f.dato_clave ? ` - dato clave: ${esc(f.dato_clave)}` : ''}`;
   }
 
   async function listarFijos(chatId) {
@@ -631,6 +632,10 @@ export function crearAdmin(ctx) {
               { text: 'Palabras clave', callback_data: `fjf_${m[1]}_p` },
               { text: 'Nombre', callback_data: `fjf_${m[1]}_n` }
             ],
+            [
+              { text: 'Dato clave', callback_data: `fjf_${m[1]}_k` },
+              { text: 'A quién se le paga', callback_data: `fjf_${m[1]}_a` }
+            ],
             botonCerrar()
           ]
         }
@@ -638,13 +643,13 @@ export function crearAdmin(ctx) {
       await responderCallback(cb.id, {});
       return true;
     }
-    if ((m = data.match(/^fjf_(\d+)_([mdpn])$/))) {
+    if ((m = data.match(/^fjf_(\d+)_([mdpnka])$/))) {
       // El selector de campos queda cerrado con lo que se eligió; la pregunta sale en un mensaje nuevo
       const elegido = (await listarGastosFijos()).find(f => String(f.id) === m[1]);
-      const campoElegido = { m: 'Monto', d: 'Día de pago', p: 'Palabras clave', n: 'Nombre' }[m[2]];
+      const campoElegido = { m: 'Monto', d: 'Día de pago', p: 'Palabras clave', n: 'Nombre', k: 'Dato clave', a: 'A quién se le paga' }[m[2]];
       await editar(`Editar <b>${esc(elegido?.nombre ?? 'gasto fijo')}</b> · ${campoElegido}`, { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
       esperar(chatId, { accion: 'fijo', id: m[1], campo: m[2] });
-      const pista = m[2] === 'd' || m[2] === 'p' ? ' Escribe "sin" para quitarlo.' : '';
+      const pista = ['d', 'p', 'k', 'a'].includes(m[2]) ? ' Escribe "sin" para quitarlo.' : '';
       await enviar(chatId, `Escribe ${NOMBRES_CAMPO_FIJO[m[2]]}.${pista}`, botonCancelar);
       await responderCallback(cb.id, {});
       return true;
@@ -761,6 +766,11 @@ export function crearAdmin(ctx) {
           cambios.palabras_clave = quitar ? null : listaPalabrasClave(texto).join(', ');
         } else if (espera.campo === 'n') {
           cambios.nombre = texto;
+        } else if (espera.campo === 'k') {
+          cambios.dato_clave = quitar ? null : texto;
+        } else if (espera.campo === 'a') {
+          cambios.destinatario = quitar ? null : texto;
+          cambios.destinatario_id = null;
         }
 
         const validado = validarGastoFijo({
@@ -770,6 +780,7 @@ export function crearAdmin(ctx) {
           categoria_id: fijo.categoria_id,
           cuenta_id: fijo.cuenta_id,
           palabras_clave: fijo.palabras_clave,
+          dato_clave: fijo.dato_clave,
           ...cambios
         });
         if (!validado.ok) {

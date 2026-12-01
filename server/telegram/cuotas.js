@@ -329,8 +329,20 @@ export function resumenCompra(compra, hoy) {
  * Compras en curso cuyo alias_cartola aparece en la descripción de un movimiento (por ejemplo
  * "transferencia a Valeska"). Es solo una pista: quien la use debe preguntar, nunca asignar solo.
  */
+/** Las compras cuyo «dato clave a buscar» aparece en el texto (sin importar mayúsculas ni tildes). Sin dato clave, ninguna. */
+export function comprasPorDatoClave(texto, compras) {
+  const t = ` ${normalizar(texto).replace(/[^\p{L}\p{N}]+/gu, ' ')} `;
+  return compras.filter(c => {
+    const dato = normalizar(c.dato_clave ?? '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    return dato.length >= 2 && t.includes(` ${dato} `);
+  });
+}
+
 export function calzarConCartola(descripcion, compras) {
   const texto = ` ${normalizar(descripcion).replace(/[^\p{L}\p{N}]+/gu, ' ')} `;
+  // El «dato clave a buscar» va primero: si alguna compra lo tiene y aparece en la glosa, solo esas
+  const porDato = comprasPorDatoClave(descripcion, compras);
+  if (porDato.length > 0) return porDato;
   return compras.filter(c => {
     const alias = normalizar(c.alias_cartola ?? '').trim();
     return alias.length >= 3 && texto.includes(` ${alias} `);

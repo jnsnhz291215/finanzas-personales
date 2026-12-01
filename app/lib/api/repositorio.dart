@@ -219,6 +219,11 @@ class Repositorio {
     await _api.patch('/gastos-fijos/$id', cuerpo: cambios);
   }
 
+  /// El «dato clave a buscar» de una compra en cuotas (vacío lo quita).
+  Future<void> editarDatoClaveDeCuota(int id, String dato) async {
+    await _api.patch('/cuotas/$id', cuerpo: {'dato_clave': dato});
+  }
+
   Future<void> eliminarGastoFijo(int id) async {
     await _api.delete('/gastos-fijos/$id');
   }

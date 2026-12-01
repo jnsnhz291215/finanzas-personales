@@ -121,6 +121,13 @@ export function tecladoMovimiento(m, cargaId, { recordar = null } = {}) {
       botonCerrar()
     ];
   }
+  if (m.motivo_codigo === 'pago_fijo_persona') {
+    return [
+      [{ text: 'Sí', callback_data: `epa_${m.id}` }, { text: 'No', callback_data: `epd_${m.id}` }],
+      [{ text: 'Sí, junto con otra cosa', callback_data: `epJ_${m.id}` }],
+      botonCerrar()
+    ];
+  }
   if (m.motivo_codigo === 'propuesta_fijo') {
     return [
       [{ text: 'Sí, marcarlo como fijo', callback_data: `epa_${m.id}` }, { text: 'No', callback_data: `epd_${m.id}` }],
@@ -674,6 +681,12 @@ export function crearCargasBot(ctx) {
       }
       switch (tipo) {
         // Bloques: compras en cuotas (C V N D W) y otros cobros (O U M K G P); el número es la carga
+        // «Sí, junto con otra cosa»: la transferencia incluía un gasto fijo y algo más
+        case 'J': {
+          const r = await aceptarEspera(id, { junto: true });
+          await resolver(chatId, messageId, r.ok ? 'Listo: el gasto fijo de ese mes queda pagado (el resto de la transferencia sigue como gasto).' : 'No pude registrarlo.');
+          break;
+        }
         case 'C': await confirmarCuotas(chatId, id); break;
         case 'V': {
           const sesion = revisiones.get(chatId);

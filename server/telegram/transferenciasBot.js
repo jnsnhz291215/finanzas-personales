@@ -32,6 +32,7 @@ import {
   aplicarPlanDeCuotas
 } from '../transferencias.js';
 import { comprasDeTitular, esTitularPropio } from './terceros.js';
+import { comprasPorDatoClave } from './cuotas.js';
 import { formatearFechaCL } from './fechas.js';
 
 const MAX_PREGUNTAS = 5;
@@ -71,7 +72,7 @@ export function crearTransferencias(ctx) {
       const propias = cuentas.filter(c => esTitularPropio(c.titular));
       const titularPropio = (process.env.TITULAR_POR_DEFECTO || '').trim();
       const compras = await listarCompras();
-      const fijos = (await listarGastosFijos()).filter(f => f.destinatario);
+      const fijos = (await listarGastosFijos()).filter(f => f.destinatario || f.dato_clave);
 
       let internas = 0;
       const recordadas = [];
@@ -98,11 +99,13 @@ export function crearTransferencias(ctx) {
         }
 
         // 2. A quien se le paga una compra en cuotas
-        const deEsaPersona = comprasDeTitular(compras, destinatario);
+        // El «dato clave a buscar» de una compra va primero; solo después se usa el titular de siempre
+        const porDato = comprasPorDatoClave(`${mov.descripcion} ${destinatario}`, compras);
+        const deEsaPersona = porDato.length > 0 ? porDato : comprasDeTitular(compras, destinatario);
         if (deEsaPersona.length > 0 && await ofrecerCuotas(chatId, mov, destinatario, deEsaPersona, cuentaId)) continue;
 
         // 2b. A quien se le paga un gasto fijo (con un monto parecido, ±10 %): se propone marcarla como ese pago
-        const fijo = fijoQueCalza(destinatario, mov.monto, fijos);
+        const fijo = fijoQueCalza(destinatario, mov.monto, fijos, 0.10, mov.descripcion);
         if (fijo && !(await fijoPagadoEnElMes(fijo.id, mov.fecha))) {
           await proponerPagoFijo(chatId, mov, destinatario, fijo);
           continue;

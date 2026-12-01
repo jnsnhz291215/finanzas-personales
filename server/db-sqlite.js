@@ -155,6 +155,22 @@ export async function inicializarDB() {
     // Migración: cuentas y tarjetas (origen, cuenta vinculada y nombre para mostrar)
     migrarCuentasTarjetas(database);
     migrarPagosPorPartes(database);
+    console.log('Migración: dato clave a buscar (compras_cuotas.dato_clave y gastos_fijos.dato_clave)');
+    try {
+      migrarDatoClave(database);
+    } catch (error) {
+      const envuelto = new Error(`Migración «dato clave a buscar» falló en compras_cuotas.dato_clave o gastos_fijos.dato_clave: ${error.message}`);
+      envuelto.code = error.code;
+      throw envuelto;
+    }
+    console.log('Migración: pagos de gastos fijos por mes (fijos_pagos)');
+    try {
+      migrarPagosDeFijos(database);
+    } catch (error) {
+      const envuelto = new Error(`Migración «pagos de gastos fijos por mes» falló en fijos_pagos: ${error.message}`);
+      envuelto.code = error.code;
+      throw envuelto;
+    }
     console.log('Migración: tipo de cuenta ahorro (cuentas.tipo)');
     try {
       migrarTipoAhorro(database);
@@ -682,6 +698,28 @@ function migrarCuentasTarjetas(database) {
  * último el enlace con destinatarios_transferencia si existe) y movimientos.gasto_fijo_id, la transferencia marcada como el
  * pago de un gasto fijo (para no contarla otra vez en el plan).
  */
+/** «Dato clave a buscar»: texto opcional con el que se buscan primero los pagos de una compra en cuotas o de un gasto fijo (SQLite) */
+function migrarDatoClave(database) {
+  for (const tabla of ['compras_cuotas', 'gastos_fijos']) {
+    const columnas = database.prepare(`PRAGMA table_info(${tabla})`).all().map(c => c.name);
+    if (!columnas.includes('dato_clave')) database.exec(`ALTER TABLE ${tabla} ADD COLUMN dato_clave TEXT`);
+  }
+}
+
+/** El pago de un gasto fijo en un mes confirmado con una transferencia (SQLite) */
+function migrarPagosDeFijos(database) {
+  database.exec(`CREATE TABLE IF NOT EXISTS fijos_pagos (
+    gasto_fijo_id INTEGER NOT NULL,
+    mes TEXT NOT NULL,
+    movimiento_id INTEGER,
+    fecha TEXT NOT NULL,
+    monto REAL NOT NULL,
+    origen TEXT NOT NULL,
+    creado INTEGER NOT NULL,
+    PRIMARY KEY (gasto_fijo_id, mes)
+  )`);
+}
+
 function migrarGastoFijoDestinatario(database) {
   const fijos = database.prepare('PRAGMA table_info(gastos_fijos)').all().map(c => c.name);
   if (!fijos.includes('destinatario')) database.exec('ALTER TABLE gastos_fijos ADD COLUMN destinatario TEXT');

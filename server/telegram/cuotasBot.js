@@ -129,7 +129,8 @@ export function crearCuotas(ctx) {
             reply_markup: {
               inline_keyboard: conCerrar(activas.map((c, i) => [
                 { text: `Desactivar ${nombres[i]}`.slice(0, 40), callback_data: `cqe_${c.id}` },
-                { text: 'Renombrar', callback_data: `cgn_${c.id}` }
+                { text: 'Renombrar', callback_data: `cgn_${c.id}` },
+                { text: 'Dato clave', callback_data: `cgk_${c.id}` }
               ]))
             }
           }

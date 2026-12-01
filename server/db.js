@@ -487,6 +487,40 @@ if (MOTOR_ELEGIDO === 'mariadb') {
   }
 
   /**
+   * Migración idempotente (MariaDB): «dato clave a buscar», un texto opcional (por ejemplo «Vivian») con el que se buscan primero los pagos de una compra en
+   * cuotas o de un gasto fijo. Columnas NULL por defecto.
+   */
+  async function migrarDatoClave(connection) {
+    const [filas] = await connection.query(
+      `SELECT TABLE_NAME AS tabla FROM information_schema.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND COLUMN_NAME = 'dato_clave' AND TABLE_NAME IN ('compras_cuotas', 'gastos_fijos')`
+    );
+    for (const tabla of ['compras_cuotas', 'gastos_fijos']) {
+      if (!filas.some(f => f.tabla === tabla)) await connection.query(`ALTER TABLE ${tabla} ADD COLUMN dato_clave VARCHAR(100) NULL`);
+    }
+  }
+
+  /**
+   * Migración idempotente (MariaDB): fijos_pagos, el pago de un gasto fijo en un mes que se confirmó con una transferencia (la fecha es la del movimiento,
+   * nunca vacía).
+   */
+  async function migrarPagosDeFijos(connection) {
+    await connection.query(`
+      CREATE TABLE IF NOT EXISTS fijos_pagos (
+        gasto_fijo_id INT NOT NULL,
+        mes CHAR(7) NOT NULL,
+        movimiento_id INT NULL,
+        fecha DATE NOT NULL,
+        monto DECIMAL(15,2) NOT NULL,
+        origen VARCHAR(12) NOT NULL,
+        creado BIGINT NOT NULL,
+        PRIMARY KEY (gasto_fijo_id, mes),
+        INDEX idx_fijos_pagos_movimiento (movimiento_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+  }
+
+  /**
    * Migración idempotente (MariaDB): destinatarios_transferencia, la clasificación que Juan eligió para las
    * transferencias a cada destinatario (gasto, préstamo o pago), para no volver a preguntar.
    */
@@ -695,6 +729,22 @@ if (MOTOR_ELEGIDO === 'mariadb') {
         await migrarEdicionCuentas(connection);
         await migrarCuentasTarjetas(connection);
         await migrarPagosPorPartes(connection);
+        console.log('Migración: dato clave a buscar (compras_cuotas.dato_clave y gastos_fijos.dato_clave)');
+        try {
+          await migrarDatoClave(connection);
+        } catch (error) {
+          const envuelto = new Error(`Migración «dato clave a buscar» falló en compras_cuotas.dato_clave o gastos_fijos.dato_clave: ${error.message}`);
+          envuelto.code = error.code;
+          throw envuelto;
+        }
+        console.log('Migración: pagos de gastos fijos por mes (fijos_pagos)');
+        try {
+          await migrarPagosDeFijos(connection);
+        } catch (error) {
+          const envuelto = new Error(`Migración «pagos de gastos fijos por mes» falló en fijos_pagos: ${error.message}`);
+          envuelto.code = error.code;
+          throw envuelto;
+        }
         console.log('Migración: clave de compra en cuota (movimientos.compra_cuota_id)');
         try {
           await asegurarClaveCompraCuota(connection);

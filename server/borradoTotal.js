@@ -34,6 +34,7 @@ export const TABLAS_A_BORRAR = [
   'movimientos_ahorro',  // depósitos, retiros y rendimientos; antes que movimientos, al que pueden apuntar
   'capturas_ahorro',     // archivos de las capturas (Storage/finanzas/ahorros/)
   'alias_ahorro',        // nombres configurables de la reserva y de Juan
+  'fijos_pagos',         // pago de un gasto fijo en un mes (apunta a un movimiento)
   'fijos_descartados',   // glosas que se dijo que no son gasto fijo
   'calces_rechazados',   // pares que el usuario dijo que no son el mismo traspaso
   'preferencias',        // avisos ya enviados (por ejemplo, el recordatorio de captura)

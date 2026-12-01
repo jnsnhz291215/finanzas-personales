@@ -325,6 +325,21 @@ const pagoPublico = (p) => ({
 function rutasCuotas() {
   const router = express.Router();
 
+  // El «dato clave a buscar» de una compra en cuotas (cuota fija): { dato_clave: "Vivian" }; con texto vacío o null se quita
+  router.patch('/:id', ruta(async (req, res) => {
+    const id = enteroPositivo(req.params.id, 'cuotas', 'id');
+    const b = req.body ?? {};
+    if (b.modalidad !== undefined && b.modalidad !== 'cuota_fija') throw errorDeSolicitud('cuotas', 'Solo una cuota fija tiene dato clave');
+    if (b.dato_clave !== undefined && b.dato_clave !== null && (typeof b.dato_clave !== 'string' || b.dato_clave.trim().length > 100)) {
+      throw errorDeSolicitud('cuotas', 'dato_clave debe ser un texto de hasta 100 caracteres');
+    }
+    if (b.dato_clave === undefined) throw errorDeSolicitud('cuotas', 'No hay nada que cambiar: manda dato_clave');
+    const { obtenerCompra, fijarDatoClave } = await import('../cuotas.js');
+    if (!await obtenerCompra(id)) throw errorDeSolicitud('cuotas', 'Esa compra en cuotas no existe', 404);
+    await fijarDatoClave(id, b.dato_clave);
+    res.json({ id, dato_clave: enmascararTexto((await obtenerCompra(id)).dato_clave ?? null) });
+  }));
+
   // Pagos por partes: las cuotas fijas (compras con tarjeta o con alguien) y los abonos libres (por ejemplo «le debo 300 mil a mi mamá»), cada uno con su modalidad
   router.get('/', ruta(async (_req, res) => {
     const todo = await listarPagosPorPartes();
@@ -346,7 +361,9 @@ function rutasCuotas() {
       grupo_id: d.compra.grupo_id ?? null,
       fecha_inicio: d.compra.fecha_inicio ? String(d.compra.fecha_inicio).slice(0, 10) : null,
       dia_pago: d.compra.dia_pago ?? null,
-      cuenta_id: d.compra.cuenta_id ?? null
+      cuenta_id: d.compra.cuenta_id ?? null,
+      // «Dato clave a buscar»: con él se buscan primero los pagos de esta compra en las cartolas (opcional)
+      dato_clave: enmascararTexto(d.compra.dato_clave ?? null)
     }));
     // El estado de cada cuota (pagada con su fecha y su movimiento de pago, facturada sin vencer, facturada impaga, futura o sin cartola)
     for (const c of publicas) {

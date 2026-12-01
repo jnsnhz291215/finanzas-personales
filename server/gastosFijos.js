@@ -8,6 +8,10 @@
  *    «pendiente», con la fecha esperada. Un gasto pausado sale «pausado» y no cuenta.
  *  - Detección: una glosa que se repite en 3 o más meses con un monto parecido (±10 %) se propone como gasto fijo (movimientos_en_espera, motivo
  *    'propuesta_fijo'; se resuelve en /pendientes o en la app).
+ *  - Persona y dato clave: un gasto fijo puede tener la persona a quien se le paga (`destinatario`) y un «dato clave a buscar» (`dato_clave`, por ejemplo
+ *    «Vivian»). Para dar por cobrado un gasto se buscan primero los cargos cuya glosa contenga el dato clave, después los de esa persona (con un monto parecido, ±10 %)
+ *    y por último las reglas de siempre (glosa y monto). Si hay una transferencia a esa persona en el mes pero el monto no coincide, no se marca sola: queda la
+ *    pregunta «¿Incluye <gasto fijo>?» (Sí, No, Sí junto con otra cosa) en /pendientes y en la app.
  * Los pagos por partes (cuotas) NO son gastos fijos: nunca entran aquí, aunque se cobren todos los meses.
  */
 
@@ -15,6 +19,8 @@ import { fechaHoySantiago } from './telegram/fechas.js';
 import { sqlContable } from './tiposMovimiento.js';
 import { listaPalabrasClave } from './planAhorro.js';
 import { glosaNormalizada, glosaVisible, cuotaDe } from './reglasCartola.js';
+import { extraerDestinatario, clavePorNombre } from './transferencias.js';
+import { nombreDeMes } from './cartolaAdelantada.js';
 
 async function consulta() {
   return (await import('./db.js')).query;
@@ -67,28 +73,57 @@ const dentro = (monto, esperado, margen) => Math.abs(Number(monto) - Number(espe
  * Devuelve una fila por gasto fijo: { ...fijo, aplica, estado: 'cobrado' | 'pendiente' | 'pausado' | 'no_aplica', fecha_esperada, atrasado,
  * movimiento_id, fecha_cobro, monto_cobrado, cobro_distinto }. `cobro_distinto` = hay un cobro con su glosa pero con otro monto (no se da por cobrado).
  */
-export function calzarFijos({ fijos, movimientos, mes, hoy }) {
+export function calzarFijos({ fijos, movimientos, mes, hoy, pagos = new Map(), rechazados = new Set() }) {
   const libres = movimientos.filter(m => m.compra_cuota_id === null || m.compra_cuota_id === undefined);
   const usados = new Set();
   const salida = [];
 
-  // Primero los movimientos marcados a mano como pago de un gasto fijo; después, los que calzan por glosa y monto
+  // Orden: lo confirmado («Sí» a la pregunta de la persona), lo marcado a mano como pago, el dato clave, la glosa y el monto, y la persona con un monto parecido
   const activos = fijos.filter(f => f.activo);
   const resultado = new Map();
-  for (const f of activos) {
-    if (!aplicaEnMes(f, mes)) continue;
+  const deLaPersona = new Map();
+  const aplican = activos.filter(f => aplicaEnMes(f, mes));
+
+  for (const f of aplican) {
+    const p = pagos.get(Number(f.id));
+    if (!p) continue;
+    const mov = p.movimiento_id ? libres.find(m => m.id === Number(p.movimiento_id)) : null;
+    if (mov) usados.add(mov.id);
+    resultado.set(f.id, { mov: { id: p.movimiento_id ?? null, fecha: p.fecha, monto: Number(p.monto) }, distinto: null });
+  }
+  for (const f of aplican) {
+    if (resultado.has(f.id)) continue;
     const marcado = libres.find(m => Number(m.gasto_fijo_id) === Number(f.id) && !usados.has(m.id));
     if (marcado) {
       usados.add(marcado.id);
       resultado.set(f.id, { mov: marcado, distinto: null });
     }
   }
-  for (const f of activos) {
-    if (!aplicaEnMes(f, mes) || resultado.has(f.id)) continue;
+  const disponibles = (f) => libres.filter(m => !usados.has(m.id) && m.gasto_fijo_id == null && !rechazados.has(`${m.id}:${f.id}`));
+  const agregarDePersona = (f, lista) => {
+    const previos = deLaPersona.get(f.id) ?? [];
+    for (const m of lista) if (!previos.some(p => p.id === m.id)) previos.push(m);
+    deLaPersona.set(f.id, previos);
+  };
+  // 1. El «dato clave a buscar»: los cargos cuya glosa lo contenga; si uno tiene un monto parecido, es el pago
+  for (const f of aplican) {
+    if (resultado.has(f.id)) continue;
+    const dato = normalizar(f.dato_clave ?? '').trim();
+    if (dato.length < 2) continue;
+    const conDato = disponibles(f).filter(m => normalizar(m.descripcion).includes(dato));
+    const exacto = conDato.find(m => dentro(m.monto, f.monto, MARGEN_APROXIMADO));
+    if (exacto) {
+      usados.add(exacto.id);
+      resultado.set(f.id, { mov: exacto, distinto: null });
+    } else agregarDePersona(f, conDato);
+  }
+  // 2. Las reglas de siempre: la glosa de calce (o el nombre) y el monto
+  for (const f of aplican) {
+    if (resultado.has(f.id)) continue;
     const textos = textosDeCalce(f);
     if (textos.length === 0) continue;
     const margen = f.monto_aproximado ? MARGEN_APROXIMADO : MARGEN_EXACTO;
-    const conGlosa = libres.filter(m => !usados.has(m.id) && m.gasto_fijo_id == null && textos.some(t => normalizar(m.descripcion).includes(t)));
+    const conGlosa = disponibles(f).filter(m => textos.some(t => normalizar(m.descripcion).includes(t)));
     const exacto = conGlosa.find(m => dentro(m.monto, f.monto, margen));
     if (exacto) {
       usados.add(exacto.id);
@@ -97,9 +132,28 @@ export function calzarFijos({ fijos, movimientos, mes, hoy }) {
       resultado.set(f.id, { mov: null, distinto: conGlosa[0] });
     }
   }
+  // 3. La persona a quien se le paga: una transferencia a ella con un monto parecido es el pago; si el monto no coincide, queda para preguntar
+  for (const f of aplican) {
+    if (!f.destinatario) continue;
+    const clave = clavePorNombre(f.destinatario);
+    if (clave.length < 3) continue;
+    const aEllas = disponibles(f).filter(m => {
+      const para = clavePorNombre(extraerDestinatario(m.descripcion) ?? '');
+      return para.length >= 3 && (para === clave || para.includes(clave) || clave.includes(para));
+    });
+    if (!resultado.get(f.id)?.mov) {
+      const exacto = aEllas.find(m => dentro(m.monto, f.monto, MARGEN_APROXIMADO));
+      if (exacto) {
+        usados.add(exacto.id);
+        resultado.set(f.id, { mov: exacto, distinto: null });
+        continue;
+      }
+    }
+    agregarDePersona(f, aEllas);
+  }
 
   for (const f of fijos) {
-    const base = { ...f, fecha_esperada: null, atrasado: false, movimiento_id: null, fecha_cobro: null, monto_cobrado: null, cobro_distinto: null };
+    const base = { ...f, fecha_esperada: null, atrasado: false, movimiento_id: null, fecha_cobro: null, monto_cobrado: null, cobro_distinto: null, transferencias_persona: [] };
     if (!f.activo) {
       salida.push({ ...base, aplica: aplicaEnMes(f, mes), estado: 'pausado' });
       continue;
@@ -118,7 +172,9 @@ export function calzarFijos({ fijos, movimientos, mes, hoy }) {
     } else {
       salida.push({
         ...base, aplica: true, estado: 'pendiente', fecha_esperada: esperada, atrasado: Boolean(esperada && esperada < hoy),
-        cobro_distinto: r?.distinto ? { movimiento_id: r.distinto.id, fecha: String(r.distinto.fecha).slice(0, 10), monto: Number(r.distinto.monto) } : null
+        cobro_distinto: r?.distinto ? { movimiento_id: r.distinto.id, fecha: String(r.distinto.fecha).slice(0, 10), monto: Number(r.distinto.monto) } : null,
+        // Transferencias a la persona del gasto (o con su dato clave) que no calzan en monto: se pregunta si lo incluyen
+        transferencias_persona: (deLaPersona.get(f.id) ?? []).map(m => ({ movimiento_id: m.id, fecha: String(m.fecha).slice(0, 10), monto: Number(m.monto) }))
       });
     }
   }
@@ -160,7 +216,8 @@ function normalizarFila(f) {
     mes_inicio: f.mes_inicio == null ? null : Number(f.mes_inicio),
     dia_pago: f.dia_pago == null ? null : Number(f.dia_pago),
     categoria_id: f.categoria_id == null ? null : Number(f.categoria_id),
-    cuenta_id: f.cuenta_id == null ? null : Number(f.cuenta_id)
+    cuenta_id: f.cuenta_id == null ? null : Number(f.cuenta_id),
+    dato_clave: f.dato_clave ?? null
   };
 }
 
@@ -168,7 +225,7 @@ function normalizarFila(f) {
 export async function listarTodosLosFijos() {
   const query = await consulta();
   const [filas] = await query(
-    `SELECT f.id, f.nombre, f.monto, f.dia_pago, f.categoria_id, f.cuenta_id, f.palabras_clave, f.activo, f.destinatario, f.destinatario_id,
+    `SELECT f.id, f.nombre, f.monto, f.dia_pago, f.categoria_id, f.cuenta_id, f.palabras_clave, f.activo, f.destinatario, f.destinatario_id, f.dato_clave,
             f.frecuencia, f.mes_inicio, f.monto_aproximado, f.creado_en,
             c.nombre AS categoria_nombre, cu.nombre AS cuenta_nombre
      FROM gastos_fijos f
@@ -196,7 +253,10 @@ async function cargosDelMes(mes) {
 /** El estado de cada gasto fijo en el mes (AAAA-MM; por defecto el actual) y sus totales */
 export async function estadoDelMes(mes = fechaHoySantiago().slice(0, 7), hoy = fechaHoySantiago()) {
   const fijos = await listarTodosLosFijos();
-  const estado = calzarFijos({ fijos, movimientos: await cargosDelMes(mes), mes, hoy });
+  const query = await consulta();
+  const [filas] = await query('SELECT gasto_fijo_id, movimiento_id, fecha, monto FROM fijos_pagos WHERE mes = ?', [mes]);
+  const pagos = new Map(filas.map(f => [Number(f.gasto_fijo_id), { movimiento_id: f.movimiento_id == null ? null : Number(f.movimiento_id), fecha: String(f.fecha).slice(0, 10), monto: Number(f.monto) }]));
+  const estado = calzarFijos({ fijos, movimientos: await cargosDelMes(mes), mes, hoy, pagos, rechazados: await pagosRechazados() });
   return { mes, gastos: estado, totales: totalesDeFijos(estado) };
 }
 
@@ -281,10 +341,14 @@ export async function descartarPropuestaFijo(clave) {
  * Revisa los cargos de los últimos meses y deja una pregunta en espera (motivo 'propuesta_fijo') por cada glosa que se repite y todavía no es un gasto fijo.
  * No repite una pregunta pendiente ni una descartada. Devuelve [{ esperaId, cargaId }] de lo que creó.
  */
-export async function proponerGastosFijos({ hoy = fechaHoySantiago() } = {}) {
+/**
+ * Las propuestas nuevas de gasto fijo, sin crear nada: la misma detección de siempre (glosa en 3 o más meses seguidos con monto parecido, con sus exclusiones) menos
+ * lo que ya está pendiente. `todoElHistorial` (Sincronizar) mira todos los cargos; si no, los últimos 8 meses.
+ */
+export async function calcularPropuestas({ hoy = fechaHoySantiago(), todoElHistorial = false } = {}) {
   const query = await consulta();
   const [a, m] = hoy.slice(0, 7).split('-').map(Number);
-  const desde = new Date(Date.UTC(a, m - 1 - 7, 1)).toISOString().slice(0, 10);
+  const desde = todoElHistorial ? '1900-01-01' : new Date(Date.UTC(a, m - 1 - 7, 1)).toISOString().slice(0, 10);
   const [cargos] = await query(
     `SELECT id, fecha, descripcion, monto, cuenta_id, categoria_id FROM movimientos
      WHERE tipo = 'cargo' AND ${sqlContable()} AND compra_cuota_id IS NULL AND gasto_fijo_id IS NULL
@@ -298,9 +362,14 @@ export async function proponerGastosFijos({ hoy = fechaHoySantiago() } = {}) {
   for (const f of pendientes) {
     try { yaPreguntadas.add(JSON.parse(f.datos || '{}').clave); } catch { /* una fila ilegible no frena el resto */ }
   }
+  return propuestas.filter(p => !yaPreguntadas.has(p.clave));
+}
+
+export async function proponerGastosFijos({ hoy = fechaHoySantiago(), todoElHistorial = false } = {}) {
+  const query = await consulta();
+  const propuestas = await calcularPropuestas({ hoy, todoElHistorial });
   const creadas = [];
   for (const p of propuestas) {
-    if (yaPreguntadas.has(p.clave)) continue;
     const ahora = Date.now();
     const [carga] = await query(`INSERT INTO cargas (origen, estado, creada, actualizada, recordatorio) VALUES ('sync', 'en_espera', ?, ?, 0)`, [ahora, ahora]);
     const texto = textoPropuesta(p);
@@ -311,7 +380,7 @@ export async function proponerGastosFijos({ hoy = fechaHoySantiago() } = {}) {
        VALUES (?, 0, ?, ?, 'cargo', ?, ?, ?, 'pendiente', 'propuesta_fijo', ?, ?, 0)`,
       [carga.insertId, ultima, p.monto, p.glosa.slice(0, 200), p.categoria_id, p.cuenta_id, texto.slice(0, 250), JSON.stringify({ clave: p.clave, glosa: p.glosa, monto: p.monto, dia: p.dia, meses: p.meses, categoria_id: p.categoria_id, cuenta_id: p.cuenta_id })]
     );
-    creadas.push({ esperaId: Number(esp.insertId), cargaId: Number(carga.insertId) });
+    creadas.push({ esperaId: Number(esp.insertId), cargaId: Number(carga.insertId), texto });
   }
   return creadas;
 }
@@ -329,4 +398,116 @@ export async function aceptarPropuestaFijo(espera) {
   const query = await consulta();
   await query('UPDATE gastos_fijos SET monto_aproximado = 1 WHERE id = ?', [id]);
   return { ok: true, gastoFijoId: Number(id) };
+}
+
+// ---------------------------------------------------------------------------
+// Transferencias a la persona de un gasto fijo: «¿Incluye <gasto fijo>?»
+// ---------------------------------------------------------------------------
+
+/** Las respuestas «No» ya dadas: pares movimiento:gasto fijo que no se vuelven a preguntar */
+async function pagosRechazados() {
+  const query = await consulta();
+  try {
+    const [filas] = await query(`SELECT clave FROM fijos_descartados WHERE clave LIKE 'pago:%'`);
+    return new Set(filas.map(f => String(f.clave).slice(5)));
+  } catch {
+    return new Set();
+  }
+}
+
+const MESES_A_REVISAR = 2;
+
+/** El texto de la pregunta: «Transferencia a Mamá por $24.000 en noviembre. ¿Incluye Telefonía ($9.990)?» */
+export function textoPreguntaPersona({ persona, monto, mes, fijo, fijoMonto }) {
+  const dinero = (n) => `$${Math.round(Number(n)).toLocaleString('es-CL')}`;
+  return `Transferencia a ${persona} por ${dinero(monto)} en ${nombreDeMes(mes)}. ¿Incluye ${fijo} (${dinero(fijoMonto)})?`;
+}
+
+/**
+ * Las preguntas nuevas: gastos fijos pendientes de este mes y el anterior que tienen una transferencia a su persona (o con su dato clave) que no calza en monto,
+ * y que todavía no se preguntaron ni se respondieron. Sin crear nada.
+ */
+export async function calcularPreguntasPersona({ hoy = fechaHoySantiago() } = {}) {
+  const query = await consulta();
+  const [pendientes] = await query(`SELECT datos FROM movimientos_en_espera WHERE motivo_codigo = 'pago_fijo_persona' AND estado = 'pendiente'`);
+  const yaPreguntadas = new Set();
+  for (const f of pendientes) {
+    try {
+      const d = JSON.parse(f.datos || '{}');
+      yaPreguntadas.add(`${d.movimiento_id}:${d.fijo_id}`);
+    } catch { /* una fila ilegible no frena el resto */ }
+  }
+  const [a, m] = hoy.slice(0, 7).split('-').map(Number);
+  const preguntas = [];
+  for (let i = 0; i < MESES_A_REVISAR; i++) {
+    const mes = new Date(Date.UTC(a, m - 1 - i, 1)).toISOString().slice(0, 7);
+    const { gastos } = await estadoDelMes(mes, hoy);
+    for (const g of gastos) {
+      if (g.estado !== 'pendiente') continue;
+      for (const t of g.transferencias_persona.slice(0, 3)) {
+        if (yaPreguntadas.has(`${t.movimiento_id}:${g.id}`)) continue;
+        preguntas.push({ mes, fijo: g, transferencia: t, persona: g.destinatario || g.dato_clave || 'esa persona' });
+      }
+    }
+  }
+  return preguntas;
+}
+
+/** Deja las preguntas «¿Incluye…?» en espera (motivo 'pago_fijo_persona'). Devuelve [{ esperaId, cargaId, texto }]. */
+export async function proponerPagosDePersona({ hoy = fechaHoySantiago() } = {}) {
+  const query = await consulta();
+  const creadas = [];
+  for (const p of await calcularPreguntasPersona({ hoy })) {
+    const texto = textoPreguntaPersona({ persona: p.persona, monto: p.transferencia.monto, mes: p.mes, fijo: p.fijo.nombre, fijoMonto: p.fijo.monto });
+    const ahora = Date.now();
+    const [carga] = await query(`INSERT INTO cargas (origen, estado, creada, actualizada, recordatorio) VALUES ('sync', 'en_espera', ?, ?, 0)`, [ahora, ahora]);
+    const [esp] = await query(
+      `INSERT INTO movimientos_en_espera
+         (carga_id, orden, fecha, monto, tipo, descripcion, categoria_id, cuenta_id, estado, motivo_codigo, motivo, datos, preguntado)
+       VALUES (?, 0, ?, ?, 'cargo', ?, ?, ?, 'pendiente', 'pago_fijo_persona', ?, ?, 0)`,
+      [carga.insertId, p.transferencia.fecha, p.transferencia.monto, `Transferencia a ${p.persona}`.slice(0, 200), p.fijo.categoria_id, p.fijo.cuenta_id, texto.slice(0, 250),
+        JSON.stringify({ fijo_id: p.fijo.id, fijo: p.fijo.nombre, fijo_monto: p.fijo.monto, movimiento_id: p.transferencia.movimiento_id, mes: p.mes, persona: p.persona, fecha: p.transferencia.fecha })]
+    );
+    creadas.push({ esperaId: Number(esp.insertId), cargaId: Number(carga.insertId), texto });
+  }
+  return creadas;
+}
+
+/**
+ * «Sí» (o «Sí, junto con otra cosa»): el gasto fijo de ese mes queda pagado con esa transferencia. Con «Sí» la transferencia entera es el gasto fijo; con «junto con
+ * otra cosa» solo cuenta el monto del gasto (el resto sigue como gasto libre). Las otras preguntas del mismo gasto y mes se cierran.
+ */
+export async function aceptarPagoFijoPersona(espera, { junto = false } = {}) {
+  const d = espera.datos ?? {};
+  const query = await consulta();
+  const [fijos] = await query('SELECT id, monto FROM gastos_fijos WHERE id = ?', [d.fijo_id]);
+  const [movs] = await query('SELECT id, fecha, monto FROM movimientos WHERE id = ?', [d.movimiento_id]);
+  if (!fijos[0] || !movs[0]) return { ok: false, motivo: 'no_existe' };
+  const fecha = String(movs[0].fecha).slice(0, 10);
+  const monto = junto ? Number(fijos[0].monto) : Number(movs[0].monto);
+  await query('DELETE FROM fijos_pagos WHERE gasto_fijo_id = ? AND mes = ?', [fijos[0].id, d.mes]);
+  await query(
+    'INSERT INTO fijos_pagos (gasto_fijo_id, mes, movimiento_id, fecha, monto, origen, creado) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [fijos[0].id, d.mes, movs[0].id, fecha, monto, junto ? 'junto' : 'si', Date.now()]
+  );
+  // Con «Sí» el movimiento entero es el pago: el plan lo cuenta como gasto fijo y no como libre
+  if (!junto) await query('UPDATE movimientos SET gasto_fijo_id = ? WHERE id = ?', [fijos[0].id, movs[0].id]);
+  // Ya está pagado: las otras preguntas del mismo gasto y mes se cierran
+  const [otras] = await query(`SELECT id, datos FROM movimientos_en_espera WHERE motivo_codigo = 'pago_fijo_persona' AND estado = 'pendiente' AND id <> ?`, [espera.id]);
+  for (const o of otras) {
+    try {
+      const od = JSON.parse(o.datos || '{}');
+      if (Number(od.fijo_id) === Number(fijos[0].id) && od.mes === d.mes) {
+        await query(`UPDATE movimientos_en_espera SET estado = 'descartado', motivo = 'Ya se dio por pagado este mes' WHERE id = ?`, [o.id]);
+      }
+    } catch { /* una fila ilegible no frena el resto */ }
+  }
+  return { ok: true, gastoFijoId: Number(fijos[0].id) };
+}
+
+/** «No»: esa transferencia no se vuelve a preguntar para ese gasto fijo */
+export async function rechazarPagoFijoPersona(espera) {
+  const d = espera.datos ?? {};
+  if (!d.movimiento_id || !d.fijo_id) return;
+  await descartarPropuestaFijo(`pago:${d.movimiento_id}:${d.fijo_id}`);
 }

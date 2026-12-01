@@ -3327,7 +3327,8 @@ function textoConfirmacionFijo(datos) {
     `Monto: $${formatearMonto(datos.monto)}\n` +
     `Día de pago: ${datos.diaPago ?? 'sin indicar'}` +
     (datos.destinatario ? `\nSe le paga a: ${esc(datos.destinatario)}` : '') +
-    (datos.palabrasClave ? `\nPalabras clave: ${esc(datos.palabrasClave)}` : '')
+    (datos.palabrasClave ? `\nPalabras clave: ${esc(datos.palabrasClave)}` : '') +
+    (datos.datoClave ? `\nDato clave a buscar: ${esc(datos.datoClave)}` : '')
   );
 }
 
@@ -3491,6 +3492,7 @@ async function manejarCallbackFijos(cb, chatId, data) {
         monto: pendiente.datos.monto,
         dia_pago: pendiente.datos.diaPago,
         palabras_clave: pendiente.datos.palabrasClave,
+        dato_clave: pendiente.datos.datoClave ?? null,
         destinatario: pendiente.datos.destinatario ?? null,
         destinatario_id: pendiente.datos.destinatario ? await buscarDestinatarioId(pendiente.datos.destinatario) : null
       });
@@ -3531,6 +3533,7 @@ async function manejarCallbackFijos(cb, chatId, data) {
         categoria_id: f.categoria_id,
         cuenta_id: f.cuenta_id,
         palabras_clave: f.palabras_clave,
+        ...(d.datoClave ? { dato_clave: d.datoClave } : {}),
         ...(d.destinatario
           ? { destinatario: d.destinatario, destinatario_id: await buscarDestinatarioId(d.destinatario) }
           : {})

@@ -19,7 +19,7 @@ async function consulta() {
 }
 
 /** Motivos que tienen su propio flujo de preguntas: nunca se agrupan ni se aceptan en bloque */
-const FLUJOS_ESPECIALES = ['posible_traspaso', 'traspaso_sin_par', 'cuota_mp', 'cartola_adelantada', 'pago_cartola', 'cartola_sin_vencer', 'ocr_inseguro', 'sincronizacion', 'propuesta_fijo'];
+const FLUJOS_ESPECIALES = ['posible_traspaso', 'traspaso_sin_par', 'cuota_mp', 'cartola_adelantada', 'pago_cartola', 'cartola_sin_vencer', 'ocr_inseguro', 'sincronizacion', 'propuesta_fijo', 'pago_fijo_persona'];
 
 export const esFlujoEspecial = (m) => FLUJOS_ESPECIALES.includes(m.motivo_codigo);
 
@@ -44,6 +44,7 @@ export function razonDeDuda(m) {
     case 'ocr_inseguro': return 'monto o fecha leídos con poca seguridad';
     case 'sincronizacion': return 'lo encontró Sincronizar';
     case 'propuesta_fijo': return 'posible gasto fijo por confirmar';
+    case 'pago_fijo_persona': return 'transferencia a revisar: ¿incluye un gasto fijo?';
     default: return m.motivo ? String(m.motivo).replace(/\.$/, '').toLowerCase() : 'duda';
   }
 }
@@ -157,7 +158,7 @@ export async function recordarRegla(descripcion, categoriaId) {
  * en Telegram o en la app se omite). Devuelve { accion, procesados, omitidos: [{ id, razon }], regla? }.
  */
 export async function accionMasiva({ accion, ids, categoriaId = null, cuentaId = null, recordar = false }) {
-  if (!['aceptar', 'descartar', 'categoria', 'cuenta'].includes(accion)) throw Object.assign(new Error('accion debe ser aceptar, descartar, categoria o cuenta'), { paso: 'cargas', estado: 400, esValidacion: true });
+  if (!['aceptar', 'aceptar_junto', 'descartar', 'categoria', 'cuenta'].includes(accion)) throw Object.assign(new Error('accion debe ser aceptar, aceptar_junto, descartar, categoria o cuenta'), { paso: 'cargas', estado: 400, esValidacion: true });
   const lista = [...new Set((Array.isArray(ids) ? ids : []).map(Number))].filter(n => Number.isInteger(n) && n > 0);
   if (lista.length === 0 || lista.length > 2000) throw Object.assign(new Error('ids debe traer entre 1 y 2000 movimientos'), { paso: 'cargas', estado: 400, esValidacion: true });
 
@@ -198,7 +199,9 @@ export async function accionMasiva({ accion, ids, categoriaId = null, cuentaId =
       await editarEspera(id, { cuenta_id: cuenta.id, cuenta: cuenta.nombre });
       salida.procesados++;
     } else {
-      const r = await aceptarEspera(id);
+      // «Sí, junto con otra cosa» solo vale para la pregunta de una transferencia que incluye un gasto fijo
+      if (accion === 'aceptar_junto' && m.motivo_codigo !== 'pago_fijo_persona') { salida.omitidos.push({ id, razon: 'no es una pregunta de gasto fijo' }); continue; }
+      const r = await aceptarEspera(id, accion === 'aceptar_junto' ? { junto: true } : {});
       if (r.ok) salida.procesados++;
       else salida.omitidos.push({ id, razon: r.motivo === 'sin_cuenta' ? 'cuenta incierta' : (r.motivo ?? 'no se pudo guardar') });
     }
@@ -241,7 +244,10 @@ function tabla(items) {
       categoria: mismaCategoria ? r.categoria : null,
       duda: it.duda,
       motivo: it.movimientos.map(m => (esDudaReal(m) ? razonDeDuda(m) : null)).find(Boolean) ?? null,
-      cuota: r.cuota
+      cuota: r.cuota,
+      motivo_codigo: it.movimientos.map(m => m.motivo_codigo).find(Boolean) ?? null,
+      // La pregunta completa de un posible gasto fijo («Netflix aparece todos los meses por ~$9.990, ¿lo marco como gasto fijo?»)
+      pregunta: ['propuesta_fijo', 'pago_fijo_persona'].includes(r.motivo_codigo) ? (r.motivo ?? null) : null
     };
   });
 }

@@ -301,6 +301,10 @@ export async function descartarEspera(id) {
   if (m?.motivo_codigo === 'propuesta_fijo') {
     await (await import('../gastosFijos.js')).descartarPropuestaFijo(m.datos?.clave);
   }
+  // «No incluye ese gasto fijo»: esa transferencia no se vuelve a preguntar para él
+  if (m?.motivo_codigo === 'pago_fijo_persona') {
+    await (await import('../gastosFijos.js')).rechazarPagoFijoPersona(m);
+  }
   await marcar(id, 'descartado');
   return cerrarSiCompleta(m?.carga_id);
 }
@@ -310,7 +314,7 @@ export async function descartarEspera(id) {
  * pago de esa cuota. Devuelve { ok, movimientoId } o { ok: false, motivo: 'sin_cuenta' | 'duplicada' | 'cuota_no_calza', esperada? }.
  * `forzarCuota` registra la cuota aunque su número no sea el que toca.
  */
-export async function aceptarEspera(id, { forzarCuota = false, cuotasFaltan = null, movimientoPagoId = null } = {}) {
+export async function aceptarEspera(id, { forzarCuota = false, cuotasFaltan = null, movimientoPagoId = null, junto = false } = {}) {
   const m = await obtenerEspera(id);
   if (!m) return { ok: false, motivo: 'no_existe' };
   if (m.estado === 'aceptado' || m.estado === 'editado') return { ok: true, movimientoId: m.movimiento_id };
@@ -320,6 +324,13 @@ export async function aceptarEspera(id, { forzarCuota = false, cuotasFaltan = nu
     if (!r.ok) return r;
     await cerrarSiCompleta(m.carga_id);
     return { ok: true, postergada: true, hasta: r.hasta };
+  }
+  if (m.motivo_codigo === 'pago_fijo_persona') {
+    const r = await (await import('../gastosFijos.js')).aceptarPagoFijoPersona(m, { junto });
+    if (!r.ok) return r;
+    await marcar(id, 'aceptado');
+    await cerrarSiCompleta(m.carga_id);
+    return { ok: true, gastoFijoId: r.gastoFijoId, gastoFijo: true };
   }
   if (m.motivo_codigo === 'propuesta_fijo') {
     const r = await (await import('../gastosFijos.js')).aceptarPropuestaFijo(m);
@@ -453,7 +464,7 @@ export async function cerrarSiCompleta(cargaId) {
     if (filas[0].estado !== 'terminada') {
       import('../sincronizacion.js').then(s => s.buscarPagosDeCartolasCargadas()).catch(error => console.error('Error al buscar pagos de cartolas:', error.code ?? error.name));
       // Y si alguna glosa ya se repite en 3 o más meses, se propone como gasto fijo
-      import('../gastosFijos.js').then(g => g.proponerGastosFijos()).catch(error => console.error('Error al proponer gastos fijos:', error.code ?? error.name));
+      import('../gastosFijos.js').then(async g => { await g.proponerGastosFijos(); await g.proponerPagosDePersona(); }).catch(error => console.error('Error al proponer gastos fijos:', error.code ?? error.name));
     }
   }
   return pendientes;

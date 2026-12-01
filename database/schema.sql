@@ -125,6 +125,7 @@ CREATE TABLE IF NOT EXISTS compras_cuotas (
   cuotas_pagadas SMALLINT NOT NULL DEFAULT 0,
   fecha_inicio DATE NULL,
   dia_pago TINYINT NULL,
+  dato_clave VARCHAR(100) NULL,
   terminada BOOLEAN NOT NULL DEFAULT FALSE,
   activa BOOLEAN NOT NULL DEFAULT TRUE,
   creado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -163,12 +164,26 @@ CREATE TABLE IF NOT EXISTS gastos_fijos (
   frecuencia VARCHAR(12) NOT NULL DEFAULT 'mensual',
   mes_inicio TINYINT NULL,
   monto_aproximado BOOLEAN NOT NULL DEFAULT FALSE,
+  dato_clave VARCHAR(100) NULL,
   activo BOOLEAN NOT NULL DEFAULT TRUE,
   creado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   actualizado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   FOREIGN KEY (categoria_id) REFERENCES categorias(id) ON DELETE SET NULL,
   FOREIGN KEY (cuenta_id) REFERENCES cuentas(id) ON DELETE SET NULL,
   INDEX idx_activo (activo)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- El pago de un gasto fijo en un mes confirmado con una transferencia
+CREATE TABLE IF NOT EXISTS fijos_pagos (
+  gasto_fijo_id INT NOT NULL,
+  mes CHAR(7) NOT NULL,
+  movimiento_id INT NULL,
+  fecha DATE NOT NULL,
+  monto DECIMAL(15,2) NOT NULL,
+  origen VARCHAR(12) NOT NULL,
+  creado BIGINT NOT NULL,
+  PRIMARY KEY (gasto_fijo_id, mes),
+  INDEX idx_fijos_pagos_movimiento (movimiento_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Glosas que se propusieron como gasto fijo y se dijo que no (no se vuelven a proponer)

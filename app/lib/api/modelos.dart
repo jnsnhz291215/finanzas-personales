@@ -113,6 +113,8 @@ class GastoFijo {
     this.diaPago,
     this.mesInicio,
     this.glosa,
+    this.destinatario,
+    this.datoClave,
     this.fechaEsperada,
     this.atrasado = false,
     this.fechaCobro,
@@ -138,6 +140,12 @@ class GastoFijo {
 
   /// La glosa con que se reconoce en las cartolas (opcional).
   final String? glosa;
+
+  /// La persona a quien se le paga o se le transfiere (opcional).
+  final String? destinatario;
+
+  /// «Dato clave a buscar»: con él se buscan primero sus pagos en las cartolas (opcional).
+  final String? datoClave;
   final String? fechaEsperada;
   final bool atrasado;
   final String? fechaCobro;
@@ -161,6 +169,8 @@ class GastoFijo {
         diaPago: j['dia_pago'] == null ? null : _int(j['dia_pago']),
         mesInicio: j['mes_inicio'] == null ? null : _int(j['mes_inicio']),
         glosa: _txt(j['glosa']),
+        destinatario: _txt(j['destinatario']),
+        datoClave: _txt(j['dato_clave']),
         fechaEsperada: _txt(j['fecha_esperada']),
         atrasado: j['atrasado'] == true,
         fechaCobro: _txt(j['fecha_cobro']),
@@ -320,9 +330,13 @@ class Compra {
     this.grupoId,
     this.deCartola = false,
     this.cuotasDetalle = const [],
+    this.datoClave,
   });
 
   final int id;
+
+  /// «Dato clave a buscar» (por ejemplo «Vivian»): al calzar pagos se buscan primero los movimientos cuya glosa o destinatario lo contenga.
+  final String? datoClave;
 
   /// ¿Sale de las cartolas de una tarjeta de crédito? Entonces cada cuota tiene su estado y el contador sigue los pagos encontrados.
   final bool deCartola;
@@ -358,6 +372,7 @@ class Compra {
         terminada: j['terminada'] == true,
         grupoId: j['grupo_id'] == null ? null : _int(j['grupo_id']),
         deCartola: j['de_cartola'] == true,
+        datoClave: _txt(j['dato_clave']),
         cuotasDetalle: _lista(j['cuotas_detalle']).map(CuotaDetalle.fromJson).toList(),
       );
 }
@@ -1225,9 +1240,17 @@ class ItemEnEspera {
     this.categoria,
     this.motivo,
     this.fechaHasta,
+    this.motivoCodigo,
+    this.pregunta,
   });
 
   final List<int> ids;
+
+  /// Por qué espera (por ejemplo 'pago_fijo_persona' o 'propuesta_fijo').
+  final String? motivoCodigo;
+
+  /// La pregunta completa de un posible gasto fijo («¿Incluye Telefonía ($9.990)?»).
+  final String? pregunta;
   final int n;
   final num total;
   final String descripcion;
@@ -1260,5 +1283,7 @@ class ItemEnEspera {
         categoria: _txt(j['categoria']),
         duda: j['duda'] == true,
         motivo: _txt(j['motivo']),
+        motivoCodigo: _txt(j['motivo_codigo']),
+        pregunta: _txt(j['pregunta']),
       );
 }

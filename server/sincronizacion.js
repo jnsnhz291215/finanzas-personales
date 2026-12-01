@@ -433,6 +433,7 @@ export async function ejecutar(id, opciones) {
     await pagosDeCartola({ id, problemas, nombreCuenta, desde, hasta, modo, cambios, hoy: fechaHoySantiago() });
     if (modo === 'aplicar') await (await import('./estadoCuotas.js')).recalcularContadores(fechaHoySantiago());
     await cuotasImpagasDeCartolas({ problemas, nombreCuenta, hoy: fechaHoySantiago() });
+    await gastosFijosDeSincronizacion({ problemas, modo, cambios });
     await cuotasYAbonos({ problemas, nombreCuenta, desde, hasta, modo, cambios });
     await saldos({ problemas, nombreCuenta, desde, hasta });
     await integridad({ problemas, movimientos, nombreCuenta, desde, hasta });
@@ -1015,6 +1016,46 @@ export async function buscarPagosDeCartolasCargadas() {
   if (preguntas) partes.push(`${preguntas} ${preguntas === 1 ? 'pago queda' : 'pagos quedan'} por confirmar en /pendientes.`);
   if (impagas) partes.push(`Quedan ${impagas} ${impagas === 1 ? 'cuota facturada e impaga' : 'cuotas facturadas e impagas'} (su cartola ya venció sin un pago registrado).`);
   return { texto: partes.join(' '), pagos, cuotasPagadas, preguntas, impagas };
+}
+
+/**
+ * Gastos fijos: la misma detección que corre al terminar una carga, pero sobre todo el historial (una glosa en 3 o más meses seguidos con monto parecido, sin cuotas,
+ * sin Mercado Crédito, sin lo descartado ni lo que ya es gasto fijo), y las preguntas «¿Incluye <gasto fijo>?» de las transferencias a su persona. En modo aplicar deja
+ * las preguntas en /pendientes y en «Revisar en espera» (sin repetir las que ya están pendientes); en modo revisar solo salen en el informe, con la cantidad.
+ */
+async function gastosFijosDeSincronizacion({ problemas, modo, cambios }) {
+  const gastos = await import('./gastosFijos.js');
+  const hoy = fechaHoySantiago();
+  if (modo === 'aplicar') {
+    const creadas = [
+      ...await gastos.proponerGastosFijos({ hoy, todoElHistorial: true }),
+      ...await gastos.proponerPagosDePersona({ hoy })
+    ];
+    for (const c of creadas) {
+      cambios.push({ tipo: 'espera', espera_id: c.esperaId, carga_id: c.cargaId });
+      problemas.push(problemaBase({
+        tipo: 'gasto_fijo', mensaje: c.texto, que_no_cuadra: 'Posible gasto fijo', por_que: 'Se repite o hay una transferencia a su persona',
+        accion_sugerida: 'Responder en /pendientes o en «Revisar en espera»'
+      }));
+    }
+    return;
+  }
+  const propuestas = await gastos.calcularPropuestas({ hoy, todoElHistorial: true });
+  if (propuestas.length > 0) {
+    problemas.push(problemaBase({
+      tipo: 'gasto_fijo', mensaje: `${propuestas.length} ${propuestas.length === 1 ? 'glosa se repite' : 'glosas se repiten'} todos los meses y podr${propuestas.length === 1 ? 'ía' : 'ían'} ser gasto${propuestas.length === 1 ? '' : 's'} fijo${propuestas.length === 1 ? '' : 's'}: ${propuestas.slice(0, 4).map((p) => p.glosa).join(', ')}${propuestas.length > 4 ? '...' : ''}.`,
+      que_no_cuadra: 'Posibles gastos fijos', por_que: 'La misma glosa en 3 o más meses seguidos con un monto parecido (±10 %)',
+      accion_sugerida: 'Sincronizar en modo aplicar deja la pregunta en /pendientes'
+    }));
+  }
+  const preguntas = await gastos.calcularPreguntasPersona({ hoy });
+  if (preguntas.length > 0) {
+    problemas.push(problemaBase({
+      tipo: 'gasto_fijo', mensaje: `${preguntas.length} ${preguntas.length === 1 ? 'transferencia a la persona de un gasto fijo no calza' : 'transferencias a la persona de un gasto fijo no calzan'} en monto: se preguntará si incluyen ese gasto.`,
+      que_no_cuadra: 'Transferencia con otro monto', por_que: 'Va a la persona del gasto fijo, pero el monto no coincide',
+      accion_sugerida: 'Sincronizar en modo aplicar deja la pregunta en /pendientes'
+    }));
+  }
 }
 
 /** Las cuotas facturadas cuya cartola ya venció y no tiene pago: una observación por cartola, con sus compras */

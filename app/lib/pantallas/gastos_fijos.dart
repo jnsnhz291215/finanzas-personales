@@ -147,6 +147,8 @@ class _TarjetaFijo extends StatelessWidget {
       if (g.diaPago != null) 'día ${g.diaPago}',
       if (g.categoria != null) g.categoria!,
       if (g.cuenta != null) g.cuenta!,
+      if (g.destinatario != null) 'a ${g.destinatario}',
+      if (g.datoClave != null) 'dato: ${g.datoClave}',
       if (g.glosa != null) 'glosa: ${g.glosa}',
     ].join(' · ');
     return Card(
@@ -202,6 +204,8 @@ class _EstadoFormularioFijo extends ConsumerState<_FormularioFijo> {
   late final TextEditingController _monto;
   late final TextEditingController _dia;
   late final TextEditingController _glosa;
+  late final TextEditingController _persona;
+  late final TextEditingController _dato;
   late bool _aproximado;
   late String _frecuencia;
   int? _categoriaId;
@@ -217,6 +221,8 @@ class _EstadoFormularioFijo extends ConsumerState<_FormularioFijo> {
     _monto = TextEditingController(text: g == null ? '' : g.monto.round().toString());
     _dia = TextEditingController(text: g?.diaPago?.toString() ?? '');
     _glosa = TextEditingController(text: g?.glosa ?? '');
+    _persona = TextEditingController(text: g?.destinatario ?? '');
+    _dato = TextEditingController(text: g?.datoClave ?? '');
     _aproximado = g?.montoAproximado ?? false;
     _frecuencia = g?.frecuencia ?? 'mensual';
     _categoriaId = g?.categoriaId;
@@ -229,6 +235,8 @@ class _EstadoFormularioFijo extends ConsumerState<_FormularioFijo> {
     _monto.dispose();
     _dia.dispose();
     _glosa.dispose();
+    _persona.dispose();
+    _dato.dispose();
     super.dispose();
   }
 
@@ -252,6 +260,8 @@ class _EstadoFormularioFijo extends ConsumerState<_FormularioFijo> {
       'cuenta_id': _cuentaId,
       'frecuencia': _frecuencia,
       'glosa': _glosa.text.trim(),
+      'destinatario': _persona.text.trim(),
+      'dato_clave': _dato.text.trim(),
     };
     try {
       final repo = ref.read(repositorioProvider);
@@ -322,6 +332,20 @@ class _EstadoFormularioFijo extends ConsumerState<_FormularioFijo> {
             TextField(
               controller: _glosa,
               decoration: const InputDecoration(labelText: 'Glosa para reconocerlo en cartolas (opcional)', helperText: 'Si no la pones, se usa el nombre. Varias, separadas por coma.'),
+            ),
+            TextField(
+              controller: _persona,
+              decoration: const InputDecoration(
+                labelText: 'Persona a quien se le paga (opcional)',
+                helperText: 'Por ejemplo mamá, si le transfieres la telefonía. Se usa para buscar el pago en las cartolas.',
+              ),
+            ),
+            TextField(
+              controller: _dato,
+              decoration: const InputDecoration(
+                labelText: 'Dato clave a buscar (opcional)',
+                helperText: 'Se buscan primero los movimientos cuya glosa o destinatario lo contenga, sin importar mayúsculas ni tildes.',
+              ),
             ),
             if (_error != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
           ]),

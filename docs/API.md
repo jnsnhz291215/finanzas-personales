@@ -302,7 +302,12 @@ Lo que pagas todos los meses (arriendo, Netflix, internet...), con su estado de 
 
 ### `POST /api/v1/gastos-fijos`, `PATCH /api/v1/gastos-fijos/:id`, `DELETE /api/v1/gastos-fijos/:id`
 
-Campos: `nombre` y `monto` (obligatorios al crear), `monto_aproximado`, `categoria_id`, `cuenta_id`, `dia_pago` (1 a 31), `frecuencia`, `mes_inicio` (1 a 12), `glosa`. `PATCH` cambia solo lo que mandes; `activo: false` lo **pausa** (deja de contar en el plan) y `activo: true` lo reactiva. `DELETE` lo **elimina** (los movimientos no se tocan). `POST` y `PATCH` responden `{ gasto }` con su estado del mes. `/api/plan-ahorro` y `/api/gastos-fijos` (las rutas antiguas) siguen igual.
+Campos: `nombre` y `monto` (obligatorios al crear), `monto_aproximado`, `categoria_id`, `cuenta_id`, `dia_pago` (1 a 31), `frecuencia`, `mes_inicio` (1 a 12), `glosa`, `destinatario` (la persona a quien se le paga o se le transfiere, por ejemplo mamá) y `dato_clave` (el «dato clave a buscar», por ejemplo «Vivian»). `PATCH` cambia solo lo que mandes; `activo: false` lo **pausa** (deja de contar en el plan) y `activo: true` lo reactiva. `DELETE` lo **elimina** (los movimientos no se tocan). `POST` y `PATCH` responden `{ gasto }` con su estado del mes. `/api/plan-ahorro` y `/api/gastos-fijos` (las rutas antiguas) siguen igual.
+
+### Persona y dato clave
+
+- **Dato clave a buscar** (`dato_clave`, también en las compras en cuotas): texto opcional. Si tiene valor, al calzar pagos se buscan **primero** los movimientos cuya glosa o destinatario lo contenga (sin importar mayúsculas ni tildes) y solo después se usan las reglas de siempre (glosa y monto). Vacío, todo funciona como antes. En una compra en cuotas se edita con `PATCH /cuotas/:id` `{ "dato_clave": "Vivian" }` (vacío o `null` lo quita) y se ve en cada compra de `GET /cuotas`.
+- **Persona** (`destinatario`): se usa para buscar el pago en las cartolas de la cuenta. Una transferencia a esa persona con un monto parecido (±10 %) da el gasto por cobrado. Si hay una transferencia a esa persona en el mes pero el monto **no** coincide (a veces va sumada con otras cosas), no se marca sola: queda la pregunta «Transferencia a Mamá por $24.000 en noviembre. ¿Incluye Telefonía ($9.990)?» (`motivo_codigo: "pago_fijo_persona"`) con **Sí**, **No** y **Sí, junto con otra cosa**, en `/pendientes` y en «Revisar en espera». Con Sí el gasto fijo de ese mes queda pagado con esa transferencia (entera); con «junto con otra cosa» (`accion: "aceptar_junto"` en `POST /cargas/en-espera/accion`) queda pagado por el monto del gasto y el resto de la transferencia sigue como gasto libre. Con No no se vuelve a preguntar por esa transferencia. Las preguntas se generan al terminar una carga, al importar una cartola y en Sincronizar (modo aplicar).
 
 ### Plan y resumen
 
@@ -311,11 +316,11 @@ Campos: `nombre` y `monto` (obligatorios al crear), `monto_aproximado`, `categor
 
 ### Detección
 
-Al terminar una carga o importar una cartola, si una glosa se repite en **3 o más meses seguidos** con un monto parecido (±10 %) y todavía no es un gasto fijo, queda una pregunta en espera (`motivo_codigo: "propuesta_fijo"`): «Netflix aparece todos los meses por ~$9.990, ¿lo marco como gasto fijo?». Aparece en `/pendientes` y en «Revisar en espera» (nunca entra en «Sí, todos»). Aceptar crea el gasto fijo (mensual, aproximado, con ese día); descartar guarda la glosa en `fijos_descartados` y no se vuelve a proponer. Las compras en cuotas (`x/y`) y Mercado Crédito nunca se proponen.
+Al terminar una carga o importar una cartola, si una glosa se repite en **3 o más meses seguidos** con un monto parecido (±10 %) y todavía no es un gasto fijo, queda una pregunta en espera (`motivo_codigo: "propuesta_fijo"`): «Netflix aparece todos los meses por ~$9.990, ¿lo marco como gasto fijo?». Aparece en `/pendientes` y en «Revisar en espera» (nunca entra en «Sí, todos»). **Sincronizar** en modo `aplicar` corre la misma detección sobre todo el historial y deja las preguntas nuevas (sin repetir las que ya están pendientes); en modo `revisar` solo salen en el informe, con la cantidad (`tipo: "gasto_fijo"`). Aceptar crea el gasto fijo (mensual, aproximado, con ese día); descartar guarda la glosa en `fijos_descartados` y no se vuelve a proponer. Las compras en cuotas (`x/y`) y Mercado Crédito nunca se proponen.
 
 ### Telegram
 
-`/fijos` lista los gastos con su estado del mes y los totales; `/fijo arriendo 350 mil el 5` o la frase «fijo netflix 9990 día 5» agrega uno.
+`/fijos` lista los gastos con su estado del mes y los totales; `/fijo arriendo 350 mil el 5` o la frase «fijo netflix 9990 día 5» agrega uno (con «dato Vivian» al final se le pone el dato clave; «lo pago a Mamá» fija la persona). Cada gasto se edita con «Editar» (monto, día, palabras clave, nombre, dato clave y a quién se le paga). En `/cuotas`, el botón «Dato clave» de cada compra fija su dato clave.
 
 ## Escritura básica
 

@@ -145,7 +145,16 @@ export function cruzarConAnteriores(monto, anteriores, compras) {
  * El gasto fijo al que parece corresponder una transferencia: se le paga a ese destinatario (mismo nombre, o uno contenido
  * en el otro como "Pedro" y "Don Pedro") y el monto está dentro del 10 % del gasto fijo. Si hay varios, el más cercano.
  */
-export function fijoQueCalza(destinatario, monto, fijos, tolerancia = 0.10) {
+export function fijoQueCalza(destinatario, monto, fijos, tolerancia = 0.10, texto = '') {
+  // El «dato clave a buscar» va primero: un gasto fijo cuyo dato aparece en la glosa o en el destinatario (con un monto parecido)
+  const t = normalizar(`${texto} ${destinatario ?? ''}`);
+  const porDato = fijos
+    .filter(f => (f.activo === undefined || f.activo === true || Number(f.activo) === 1) && normalizar(f.dato_clave ?? '').trim().length >= 2)
+    .filter(f => t.includes(normalizar(f.dato_clave).trim()))
+    .map(f => ({ fijo: f, diferencia: Math.abs(Number(monto) - Number(f.monto)) }))
+    .filter(x => x.diferencia <= Number(x.fijo.monto) * tolerancia + 0.5)
+    .sort((a, b) => a.diferencia - b.diferencia);
+  if (porDato[0]) return porDato[0].fijo;
   const clave = clavePorNombre(destinatario);
   if (!clave) return null;
   const candidatos = fijos

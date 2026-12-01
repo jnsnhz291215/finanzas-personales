@@ -51,7 +51,7 @@ class _EstadoRevisarEnEspera extends ConsumerState<PantallaRevisarEnEspera> {
       if (buscarPagos) ref.invalidate(cuotasProvider);
       if (mounted) {
         final verbo = switch (accion) {
-          'aceptar' => 'Aceptados',
+          'aceptar' || 'aceptar_junto' => 'Aceptados',
           'descartar' => 'Descartados',
           'categoria' => 'Con categoría nueva',
           _ => 'Con cuenta nueva',
@@ -164,6 +164,9 @@ class _EstadoRevisarEnEspera extends ConsumerState<PantallaRevisarEnEspera> {
     if (descartar.isNotEmpty) await _aplicar('descartar', descartar);
     if (aceptar.isNotEmpty) await _aplicar('aceptar', aceptar);
   }
+
+  /// Las preguntas de gasto fijo traen sus propios botones: Sí, No y, en una transferencia, «Sí, junto con otra cosa».
+  bool _esPreguntaDeFijo(ItemEnEspera i) => i.motivoCodigo == 'pago_fijo_persona' || i.motivoCodigo == 'propuesta_fijo';
 
   Widget _seccionCuotas(BuildContext context, List<CompraEnEspera> cuotas) {
     final tema = Theme.of(context);
@@ -328,7 +331,7 @@ class _EstadoRevisarEnEspera extends ConsumerState<PantallaRevisarEnEspera> {
             const DataColumn(label: Text('Monto'), numeric: true),
             const DataColumn(label: Text('Cuenta')),
             const DataColumn(label: Text('Categoría')),
-            if (_unoPorUno) const DataColumn(label: Text('Este')),
+            if (_unoPorUno || lista.any(_esPreguntaDeFijo)) const DataColumn(label: Text('Este')),
           ],
           rows: [
             for (final i in lista)
@@ -346,7 +349,7 @@ class _EstadoRevisarEnEspera extends ConsumerState<PantallaRevisarEnEspera> {
                           padding: const EdgeInsets.only(right: 6),
                           child: Tooltip(message: i.motivo ?? 'Duda', child: FaIcon(FontAwesomeIcons.triangleExclamation, size: 13, color: tema.colorScheme.error)),
                         ),
-                      Flexible(child: Text(i.descripcion, overflow: TextOverflow.ellipsis)),
+                      Flexible(child: Text(i.pregunta ?? i.descripcion, overflow: TextOverflow.ellipsis, maxLines: i.pregunta == null ? 1 : 3)),
                       if (i.esGrupo)
                         Padding(padding: const EdgeInsets.only(left: 6), child: Chip(label: Text('${i.n}'), visualDensity: VisualDensity.compact, padding: EdgeInsets.zero)),
                     ]),
@@ -360,11 +363,22 @@ class _EstadoRevisarEnEspera extends ConsumerState<PantallaRevisarEnEspera> {
                     items: [for (final c in categorias) DropdownMenuItem(value: c.id, child: Text(c.nombre))],
                     onChanged: _trabajando ? null : (v) => v == null ? null : _aplicar('categoria', i.ids, categoriaId: v, recordar: _recordar),
                   )),
-                  if (_unoPorUno)
-                    DataCell(Row(mainAxisSize: MainAxisSize.min, children: [
-                      IconButton(tooltip: 'Aceptar', onPressed: _trabajando ? null : () => _aplicar('aceptar', i.ids), icon: const FaIcon(FontAwesomeIcons.check, size: 15)),
-                      IconButton(tooltip: 'Descartar', onPressed: _trabajando ? null : () => _aplicar('descartar', i.ids), icon: const FaIcon(FontAwesomeIcons.trashCan, size: 15)),
-                    ])),
+                  if (_unoPorUno || lista.any(_esPreguntaDeFijo))
+                    DataCell(
+                      i.motivoCodigo == 'pago_fijo_persona'
+                          // «Transferencia a <persona> por $X en <mes>. ¿Incluye <gasto fijo> ($Y)?»: Sí, No o Sí, junto con otra cosa
+                          ? Row(mainAxisSize: MainAxisSize.min, children: [
+                              TextButton(onPressed: _trabajando ? null : () => _aplicar('aceptar', i.ids), child: const Text('Sí')),
+                              TextButton(onPressed: _trabajando ? null : () => _aplicar('descartar', i.ids), child: const Text('No')),
+                              TextButton(onPressed: _trabajando ? null : () => _aplicar('aceptar_junto', i.ids), child: const Text('Sí, junto con otra cosa')),
+                            ])
+                          : (_unoPorUno || i.motivoCodigo == 'propuesta_fijo')
+                              ? Row(mainAxisSize: MainAxisSize.min, children: [
+                                  IconButton(tooltip: i.motivoCodigo == 'propuesta_fijo' ? 'Sí, es un gasto fijo' : 'Aceptar', onPressed: _trabajando ? null : () => _aplicar('aceptar', i.ids), icon: const FaIcon(FontAwesomeIcons.check, size: 15)),
+                                  IconButton(tooltip: i.motivoCodigo == 'propuesta_fijo' ? 'No' : 'Descartar', onPressed: _trabajando ? null : () => _aplicar('descartar', i.ids), icon: const FaIcon(FontAwesomeIcons.trashCan, size: 15)),
+                                ])
+                              : const SizedBox.shrink(),
+                    ),
                 ],
               ),
           ],

@@ -74,3 +74,29 @@ describe('plan con gastos fijos del mes', () => {
     expect(con.disponible).toBe(sin.disponible - 10000);
   });
 });
+
+describe('persona y dato clave', () => {
+  const tel = fijo({ id: 5, nombre: 'Telefonía', monto: 9990, destinatario: 'Mamá', palabras_clave: null });
+  test('una transferencia a la persona con un monto parecido es el pago; con otro monto queda para preguntar', () => {
+    const igual = calzarFijos({ fijos: [tel], movimientos: [cargo(1, '2026-11-06', 'TRANSFERENCIA A MAMA', 10200)], mes: '2026-11', hoy: '2026-11-25' })[0];
+    expect(igual.estado).toBe('cobrado');
+    const otra = calzarFijos({ fijos: [tel], movimientos: [cargo(1, '2026-11-06', 'TRANSFERENCIA A MAMA', 24000)], mes: '2026-11', hoy: '2026-11-25' })[0];
+    expect(otra.estado).toBe('pendiente');
+    expect(otra.transferencias_persona).toEqual([{ movimiento_id: 1, fecha: '2026-11-06', monto: 24000 }]);
+  });
+
+  test('una respuesta «No» no se vuelve a preguntar y un «Sí» deja el gasto pagado', () => {
+    const mov = [cargo(1, '2026-11-06', 'TRANSFERENCIA A MAMA', 24000)];
+    const no = calzarFijos({ fijos: [tel], movimientos: mov, mes: '2026-11', hoy: '2026-11-25', rechazados: new Set(['1:5']) })[0];
+    expect(no.transferencias_persona).toEqual([]);
+    const si = calzarFijos({ fijos: [tel], movimientos: mov, mes: '2026-11', hoy: '2026-11-25', pagos: new Map([[5, { movimiento_id: 1, fecha: '2026-11-06', monto: 9990 }]]) })[0];
+    expect(si.estado).toBe('cobrado');
+    expect(si.monto_cobrado).toBe(9990);
+  });
+
+  test('el dato clave se busca primero, sin importar mayúsculas ni tildes', () => {
+    const f = fijo({ id: 6, nombre: 'Plan celular', monto: 15000, dato_clave: 'vivian' });
+    const r = calzarFijos({ fijos: [f], movimientos: [cargo(1, '2026-11-08', 'TEF A VIVIÁN PEREZ', 15200)], mes: '2026-11', hoy: '2026-11-25' })[0];
+    expect(r.estado).toBe('cobrado');
+  });
+});

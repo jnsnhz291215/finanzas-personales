@@ -9,7 +9,7 @@
  */
 
 import {
-  listarCompras, renombrarCompra, listarGrupos, crearGrupo, asignarGrupo, desagruparGrupo, limpiarGruposVacios, obtenerCompra
+  listarCompras, renombrarCompra, fijarDatoClave, listarGrupos, crearGrupo, asignarGrupo, desagruparGrupo, limpiarGruposVacios, obtenerCompra
 } from '../cuotas.js';
 import { parsearRenombrar, parsearAgrupar, parsearCuotasPagadas, buscarPorReferencia, parsearReferencia } from './cuotasGestion.js';
 import { fijarContador, textoContador } from './contadorCuotas.js';
@@ -27,6 +27,8 @@ export function crearCuotasGestion(ctx) {
   const pendientes = new Map();
   // Nombre nuevo que se espera escrito (botón Renombrar de /cuotas): chatId -> { compraId, hasta }
   const esperandoNombre = new Map();
+  // «Dato clave a buscar» que se espera escrito (botón Dato clave de /cuotas): chatId -> { compraId, hasta }
+  const esperandoDato = new Map();
   let contador = 0;
 
   /** "Apple ($21.749) · Valeska · 7/12" para elegir entre compras */
@@ -247,6 +249,23 @@ export function crearCuotasGestion(ctx) {
 
     try {
       // El nombre nuevo que se esperaba (botón Renombrar de /cuotas)
+      const dato = esperandoDato.get(chatId);
+      if (dato) {
+        esperandoDato.delete(chatId);
+        if (Date.now() <= dato.hasta) {
+          const compra = await obtenerCompra(dato.compraId);
+          if (compra) {
+            const quitar = /^(?:quitar|ninguno|ninguna|borrar|sin)$/i.test(t);
+            await fijarDatoClave(compra.id, quitar ? '' : t);
+            await enviar(chatId,
+              quitar
+                ? `Listo: <b>${esc(nombreConReal(compra))}</b> ya no tiene dato clave; los pagos se buscan como siempre.`
+                : `Listo: al calzar pagos de <b>${esc(nombreConReal(compra))}</b> busco primero los movimientos que digan «${esc(t.slice(0, 100))}» (sin importar mayúsculas ni tildes).`,
+              { reply_markup: { inline_keyboard: [botonCerrar()] } });
+            return true;
+          }
+        }
+      }
       const espera = esperandoNombre.get(chatId);
       if (espera) {
         esperandoNombre.delete(chatId);
@@ -342,7 +361,7 @@ export function crearCuotasGestion(ctx) {
   // -------------------------------------------------------------------------
 
   async function manejarCallback(cb, chatId, data) {
-    const m = /^cg([nrdxp])_(.+)$/.exec(data);
+    const m = /^cg([nrdxpk])_(.+)$/.exec(data);
     if (!m) return false;
     if (!esChatAutorizado(chatId)) {
       await responderCallback(cb.id, { text: 'No autorizado' });
@@ -353,6 +372,23 @@ export function crearCuotasGestion(ctx) {
       if (m[1] === 'x') {
         await responderCallback(cb.id, {});
         await editar('Cancelado.', { chat_id: chatId, message_id: messageId });
+        return true;
+      }
+
+      // Botón Dato clave de /cuotas: se pide el texto con el que se buscan primero los pagos de esa compra
+      if (m[1] === 'k') {
+        const compra = await obtenerCompra(Number(m[2]));
+        if (!compra) {
+          await responderCallback(cb.id, { text: 'Esa compra ya no existe' });
+          return true;
+        }
+        await responderCallback(cb.id, {});
+        esperandoDato.set(chatId, { compraId: compra.id, hasta: Date.now() + ESPERA_MS });
+        await enviar(chatId,
+          `Escribe el dato clave a buscar para <b>${esc(nombreConReal(compra))}</b> (${dinero(compra.monto_cuota)})${compra.dato_clave ? `; hoy es «${esc(compra.dato_clave)}»` : ''}. ` +
+          'Al calzar pagos se buscan primero los movimientos cuya glosa o destinatario lo contenga. Escribe «quitar» para dejarlo vacío.',
+          { reply_markup: { inline_keyboard: [[{ text: 'Cancelar', callback_data: 'cgx_x' }]] } }
+        );
         return true;
       }
 
@@ -422,7 +458,7 @@ export function crearCuotasGestion(ctx) {
 
   /** Cierra lo que este módulo espera del chat (un nombre, una elección). Devuelve cuántas cosas cerró. */
   function cancelarFlujo(chatId) {
-    let n = esperandoNombre.delete(chatId) ? 1 : 0;
+    let n = (esperandoNombre.delete(chatId) ? 1 : 0) + (esperandoDato.delete(chatId) ? 1 : 0);
     for (const [key, p] of [...pendientes.entries()]) if (p.chatId === chatId && pendientes.delete(key)) n++;
     return n;
   }

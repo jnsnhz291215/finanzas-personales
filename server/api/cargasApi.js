@@ -5,7 +5,7 @@
  *   GET  /cargas               las últimas cargas, con la cuenta de movimientos en espera por estado
  *   GET  /cargas/:id           la carga con sus movimientos en espera (solo lectura: se resuelven en Telegram con /pendientes)
  *   GET  /cargas/en-espera           los movimientos en espera de todas las cargas, agrupados por glosa y cuenta, en el orden de la revisión
- *   POST /cargas/en-espera/accion    { accion: aceptar | descartar | categoria | cuenta, ids, categoria_id?, cuenta_id?, recordar?, buscar_pagos? }
+ *   POST /cargas/en-espera/accion    { accion: aceptar | aceptar_junto | descartar | categoria | cuenta, ids, categoria_id?, cuenta_id?, recordar?, buscar_pagos? }
  *   POST /cargas/:id/cancelar  detiene el análisis (o la revisión) y deja lo que falta como descartado
  */
 

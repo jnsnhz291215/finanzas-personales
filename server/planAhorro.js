@@ -129,6 +129,12 @@ export function validarGastoFijo(datos) {
     if (mes !== null && (!Number.isInteger(mes) || mes < 1 || mes > 12)) return { ok: false, error: 'El mes de inicio debe estar entre 1 y 12' };
     extra.mes_inicio = mes;
   }
+  // «Dato clave a buscar» (opcional): con él se buscan primero los pagos de este gasto en las cartolas
+  if (datos && 'dato_clave' in datos) {
+    const dato = String(datos.dato_clave ?? '').replace(/\s+/g, ' ').trim();
+    if (dato.length > 100) return { ok: false, error: 'El dato clave es demasiado largo (máximo 100 caracteres)' };
+    extra.dato_clave = dato || null;
+  }
   if (datos && datos.monto_aproximado !== undefined && datos.monto_aproximado !== null) {
     if (![true, false, 0, 1, '0', '1', 'true', 'false'].includes(datos.monto_aproximado)) return { ok: false, error: 'monto_aproximado debe ser verdadero o falso' };
     extra.monto_aproximado = datos.monto_aproximado === true || datos.monto_aproximado === 1 || datos.monto_aproximado === '1' || datos.monto_aproximado === 'true';
@@ -377,7 +383,7 @@ export async function listarGastosFijos({ incluirInactivos = false } = {}) {
   const query = await consulta();
   const [filas] = await query(
     `SELECT f.id, f.nombre, f.monto, f.dia_pago, f.categoria_id, f.cuenta_id, f.palabras_clave, f.activo,
-            f.destinatario, f.destinatario_id,
+            f.destinatario, f.destinatario_id, f.dato_clave,
             c.nombre AS categoria_nombre, cu.nombre AS cuenta_nombre
      FROM gastos_fijos f
      LEFT JOIN categorias c ON f.categoria_id = c.id
@@ -388,19 +394,19 @@ export async function listarGastosFijos({ incluirInactivos = false } = {}) {
   return filas.map(normalizarFijo);
 }
 
-export async function crearGastoFijo({ nombre, monto, dia_pago, categoria_id, cuenta_id, palabras_clave, destinatario = null, destinatario_id = null, frecuencia = 'mensual', mes_inicio = null, monto_aproximado = false }) {
+export async function crearGastoFijo({ nombre, monto, dia_pago, categoria_id, cuenta_id, palabras_clave, destinatario = null, destinatario_id = null, frecuencia = 'mensual', mes_inicio = null, monto_aproximado = false, dato_clave = null }) {
   const query = await consulta();
   // Un gasto que no es mensual cuenta desde el mes en que se crea, salvo que se diga otro
   const inicio = frecuencia !== 'mensual' ? (mes_inicio ?? Number(fechaHoySantiago().slice(5, 7))) : mes_inicio;
   const [resultado] = await query(
-    `INSERT INTO gastos_fijos (nombre, monto, dia_pago, categoria_id, cuenta_id, palabras_clave, destinatario, destinatario_id, frecuencia, mes_inicio, monto_aproximado)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [nombre, monto, dia_pago, categoria_id, cuenta_id, palabras_clave ?? null, destinatario, destinatario_id, frecuencia, inicio, monto_aproximado ? 1 : 0]
+    `INSERT INTO gastos_fijos (nombre, monto, dia_pago, categoria_id, cuenta_id, palabras_clave, destinatario, destinatario_id, frecuencia, mes_inicio, monto_aproximado, dato_clave)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [nombre, monto, dia_pago, categoria_id, cuenta_id, palabras_clave ?? null, destinatario, destinatario_id, frecuencia, inicio, monto_aproximado ? 1 : 0, dato_clave ?? null]
   );
   return resultado.insertId;
 }
 
-export async function actualizarGastoFijo(id, { nombre, monto, dia_pago, categoria_id, cuenta_id, palabras_clave, destinatario, destinatario_id, frecuencia, mes_inicio, monto_aproximado }, activo = true) {
+export async function actualizarGastoFijo(id, { nombre, monto, dia_pago, categoria_id, cuenta_id, palabras_clave, destinatario, destinatario_id, frecuencia, mes_inicio, monto_aproximado, dato_clave }, activo = true) {
   const query = await consulta();
   await query(
     `UPDATE gastos_fijos
@@ -410,6 +416,7 @@ export async function actualizarGastoFijo(id, { nombre, monto, dia_pago, categor
     [nombre, monto, dia_pago, categoria_id, cuenta_id, palabras_clave ?? null, activo ? 1 : 0, id]
   );
   // La frecuencia, el mes de inicio y el monto aproximado solo se tocan si vienen
+  if (dato_clave !== undefined) await query('UPDATE gastos_fijos SET dato_clave = ? WHERE id = ?', [dato_clave, id]);
   if (frecuencia !== undefined) await query('UPDATE gastos_fijos SET frecuencia = ? WHERE id = ?', [frecuencia, id]);
   if (mes_inicio !== undefined) await query('UPDATE gastos_fijos SET mes_inicio = ? WHERE id = ?', [mes_inicio, id]);
   if (monto_aproximado !== undefined) await query('UPDATE gastos_fijos SET monto_aproximado = ? WHERE id = ?', [monto_aproximado ? 1 : 0, id]);
@@ -448,13 +455,23 @@ export async function obtenerPlan(hoy = fechaHoySantiago()) {
   );
   const cuotas = await comprasParaPlan(inicio, fin);
   const [gastos] = await query(
-    `SELECT descripcion, monto, categoria_id, compra_cuota_id, gasto_fijo_id FROM movimientos
+    `SELECT id, descripcion, monto, categoria_id, compra_cuota_id, gasto_fijo_id FROM movimientos
      WHERE tipo = 'cargo'
        AND tipo_movimiento IN (${TIPOS_GASTO_LIBRE.map(t => `'${t}'`).join(', ')})
        AND ${sqlContable()}
        AND fecha BETWEEN ? AND ?`,
     [inicio, fin]
   );
+  // Una transferencia que incluía un gasto fijo «junto con otra cosa»: ese gasto ya cuenta como fijo, así que no se cuenta otra vez en lo libre
+  try {
+    const [juntos] = await query(`SELECT movimiento_id, monto FROM fijos_pagos WHERE mes = ? AND origen = 'junto' AND movimiento_id IS NOT NULL`, [inicio.slice(0, 7)]);
+    for (const j of juntos) {
+      const g = gastos.find(x => Number(x.id) === Number(j.movimiento_id));
+      if (g) g.monto = Math.max(0, Number(g.monto) - Number(j.monto));
+    }
+  } catch {
+    // sin la tabla, el plan sigue como antes
+  }
   let saldoAhorro = null;
   let variacionAhorro = null;
   try {
@@ -503,17 +520,23 @@ async function estadoDeFijos(hoy) {
 export function parsearFijo(texto) {
   const completo = String(texto ?? '').replace(/^\s*\/\w+(?:@\w+)?\s*/, '').trim();
 
-  // Las palabras clave se separan antes de buscar el monto (pueden traer números)
+  // El «dato clave» ("dato Vivian") y las palabras clave se separan antes de buscar el monto (pueden traer números)
   let limpio = completo;
   let palabrasClave = null;
-  const claves = /\bpalabras(?:\s+clave)?\s*:?\s+(.+)$/i.exec(completo);
+  let datoClave = null;
+  const dato = /\bdato(?:\s+clave)?\s*:?\s+(.+?)(?=\s+palabras(?:\s+clave)?\b|$)/i.exec(limpio);
+  if (dato) {
+    datoClave = dato[1].replace(/\s+/g, ' ').trim().slice(0, 100) || null;
+    limpio = `${limpio.slice(0, dato.index)} ${limpio.slice(dato.index + dato[0].length)}`.replace(/\s+/g, ' ').trim();
+  }
+  const claves = /\bpalabras(?:\s+clave)?\s*:?\s+(.+)$/i.exec(limpio);
   if (claves) {
-    limpio = completo.slice(0, claves.index).trim();
+    limpio = limpio.slice(0, claves.index).trim();
     palabrasClave = listaPalabrasClave(claves[1]).join(', ') || null;
   }
 
   const analisis = analizarMonto(limpio);
-  if (!analisis) return { nombre: null, monto: null, diaPago: null, palabrasClave };
+  if (!analisis) return { nombre: null, monto: null, diaPago: null, palabrasClave, datoClave };
 
   let resto = `${limpio.slice(0, analisis.inicio)} ${limpio.slice(analisis.fin)}`;
 
@@ -535,7 +558,8 @@ export function parsearFijo(texto) {
     nombre: nombre ? nombre[0].toUpperCase() + nombre.slice(1) : null,
     monto: analisis.monto,
     diaPago,
-    palabrasClave
+    palabrasClave,
+    datoClave
   };
 }
 
@@ -567,7 +591,13 @@ export function parsearGastoFijoNatural(texto) {
   if (!marcador || !/\bfijo\b/i.test(marcador[0])) return null;
   let resto = original.slice(marcador[0].length).trim();
 
-  // Las palabras clave ("palabras movistar, entel") van al final y se separan antes de buscar destinatario, monto y día
+  // El dato clave ("dato Vivian") y las palabras clave ("palabras movistar, entel") van al final y se separan antes de buscar destinatario, monto y día
+  let datoClave = null;
+  const dato = /\bdato(?:\s+clave)?\s*:?\s+(.+?)(?=\s+palabras(?:\s+clave)?\b|$)/i.exec(resto);
+  if (dato) {
+    datoClave = dato[1].replace(/\s+/g, ' ').trim().slice(0, 100) || null;
+    resto = `${resto.slice(0, dato.index)} ${resto.slice(dato.index + dato[0].length)}`.replace(/\s+/g, ' ').trim();
+  }
   let palabrasClave = null;
   const claves = /\bpalabras(?:\s+clave)?\s*:?\s+(.+)$/i.exec(resto);
   if (claves) {
@@ -602,7 +632,8 @@ export function parsearGastoFijoNatural(texto) {
     monto: base.monto,
     diaPago: base.diaPago,
     destinatario,
-    palabrasClave
+    palabrasClave,
+    datoClave
   };
 }
 
