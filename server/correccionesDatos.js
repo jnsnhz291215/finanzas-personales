@@ -208,8 +208,40 @@ export async function recalcularComprasDeCartola({ aplicar = true } = {}) {
   return salida;
 }
 
+/**
+ * 6. Las cargas con archivos marcados como repetidos o ya importados que se analizaron con las reglas anteriores (los últimos 14 días): se vuelven a analizar, en segundo plano,
+ * con los archivos que siguen en Storage y las reglas de ahora (un archivo es duplicado solo si su contenido es idéntico; el texto de la carga elige la cuenta; los PDF que no se
+ * leen se reintentan). El resultado queda en «Revisar en espera» y llega el aviso por Telegram. Idempotente: una carga ya analizada con las reglas nuevas no se vuelve a tocar.
+ */
+export async function reanalizarCargasConDuplicados({ aplicar = true } = {}) {
+  const query = await consulta();
+  const { reanalizarCarga } = await import('./cargas/cargas.js');
+  const desde = Date.now() - 14 * 24 * 60 * 60 * 1000;
+  const [filas] = await query(
+    `SELECT id, estado, archivos FROM cargas WHERE creada >= ? AND estado NOT IN ('subiendo', 'en_cola', 'analizando', 'cancelada') ORDER BY id`, [desde]
+  );
+  const salida = { encontradas: 0, encoladas: 0, ids: [], sinArchivos: 0 };
+  for (const f of filas) {
+    let archivos = [];
+    try { archivos = JSON.parse(f.archivos || '[]'); } catch { archivos = []; }
+    const marcados = archivos.filter(a => ['repetido', 'ya_importada'].includes(a.estado) && Number(a.analisis_version ?? 1) < 2);
+    if (marcados.length === 0) continue;
+    salida.encontradas++;
+    if (!aplicar) continue;
+    try {
+      await reanalizarCarga(Number(f.id));
+      salida.encoladas++;
+      salida.ids.push(Number(f.id));
+    } catch (error) {
+      // Los archivos ya no están en Storage (o la carga está ocupada): se cuenta, no se frena el resto
+      salida.sinArchivos++;
+    }
+  }
+  return salida;
+}
+
 /** Las cinco, en orden (primero la tarjeta correcta, después el tipo de movimiento, las cuotas y al final la cuenta de crédito) */
-export async function ejecutarCorrecciones({ aplicar = true } = {}) {
+export async function ejecutarCorrecciones({ aplicar = true, reanalizarCargas = false } = {}) {
   const tarjeta = await reasignarTarjetaDeCartolas({ aplicar });
   const pagos = await corregirPagosTarjeta({ aplicar });
   const cuotas = await crearPagosPorPartesDeCartolas({ aplicar });
@@ -218,7 +250,8 @@ export async function ejecutarCorrecciones({ aplicar = true } = {}) {
   const esperas = await aceptarPagosDeTarjeta({ aplicar });
   const credito = await crearCuentasDeCredito({ aplicar });
   const comprasDeCartola = await recalcularComprasDeCartola({ aplicar });
-  return { aplicado: aplicar, tarjeta, pagos, cuotas, esperas, credito, comprasDeCartola };
+  const cargas = reanalizarCargas ? await reanalizarCargasConDuplicados({ aplicar }) : null;
+  return { aplicado: aplicar, tarjeta, pagos, cuotas, esperas, credito, comprasDeCartola, cargas };
 }
 
 /** El resultado en líneas de texto plano */
@@ -233,6 +266,7 @@ export function lineasDeCorrecciones(r) {
     r.aplicado
       ? `Pagos por partes de cuotas de cartola: ${r.cuotas.creadas} creados, ${r.cuotas.actualizadas} actualizados, ${r.cuotas.ligados} movimientos ligados`
       : `Cargos en cuotas de tarjeta que se convertirían en pagos por partes${verbo}: ${r.cuotas.movimientos}`,
+    ...(r.cargas ? [`Cargas con archivos marcados como duplicados${verbo}: ${r.cargas.encontradas} ${r.aplicado ? `(${r.cargas.encoladas} vueltas a analizar en segundo plano${r.cargas.sinArchivos ? `, ${r.cargas.sinArchivos} sin sus archivos en Storage` : ''}; el resultado queda en Revisar en espera)` : 'se volverían a analizar'}`] : []),
     `Compras en cuotas de cartola${verbo}: ${r.comprasDeCartola.revisadas} revisadas, ${r.comprasDeCartola.contadores.length} contadores ${r.aplicado ? 'recalculados' : 'por recalcular'}, ${r.comprasDeCartola.nombres.length} nombres ${r.aplicado ? 'limpiados' : 'por limpiar'}`
   ];
 }

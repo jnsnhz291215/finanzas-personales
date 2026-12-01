@@ -110,7 +110,7 @@ const SELECT_MOVIMIENTO = `
 export async function listarCuentasConBanco() {
   const query = await consulta();
   const [filas] = await query(
-    "SELECT id, nombre, banco, tipo, ultimos4, ultimos4_cuenta, titular, cuenta_vinculada_id, origen FROM cuentas WHERE activa = 1 AND tipo <> 'cuenta_credito' ORDER BY nombre"
+    "SELECT id, nombre, nombre_mostrar, banco, tipo, ultimos4, ultimos4_cuenta, titular, cuenta_vinculada_id, origen FROM cuentas WHERE activa = 1 AND tipo <> 'cuenta_credito' ORDER BY nombre"
   );
   return filas;
 }

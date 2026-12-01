@@ -2,13 +2,14 @@
  * Cargas: archivos y texto que se suben desde la app (o llegan por Telegram) para analizarse en segundo plano. Cada movimiento detectado queda «en espera»
  * (tabla movimientos_en_espera) hasta que el bot lo resuelve en Telegram, uno por uno. Aquí está todo lo de la base de datos y el ciclo de la carga:
  *
- *   analizando -> en_espera -> resolviendo -> terminada      (o cancelada / error)
+ *   subiendo -> en_cola -> analizando -> en_espera -> resolviendo -> terminada      (o cancelada / error)
  *
- * Una sola carga analizando a la vez. El análisis corre en segundo plano (la API responde al instante). Nada se guarda como movimiento hasta que alguien
- * lo acepta (aceptarMovimiento).
+ * Primero se suben y guardan todos los archivos y solo después empieza el análisis, en segundo plano y en cola (ver «Subir primero, analizar después»). Nada se guarda
+ * como movimiento hasta que alguien lo acepta (aceptarMovimiento).
  */
 
 import { analizarLote } from './analizarLote.js';
+import { calcularHashBuffer } from '../cartolas.js';
 import { describirError } from '../telegram/errores.js';
 import { guardarBuffer } from '../storage.js';
 import { insertarMovimiento } from '../movimientosDominio.js';
@@ -20,8 +21,11 @@ import { registrarPagoCuota, obtenerCompra, fijarCuotasPagadas } from '../cuotas
 import { evaluarNumeroCuota } from '../telegram/terceros.js';
 
 export const EXTENSIONES_CARGA = ['.pdf', '.jpg', '.jpeg', '.png'];
-export const MAX_ARCHIVOS = 10;
+// 30 archivos por carga, de hasta 15 MB cada uno y 300 MB en total: cada archivo llega en su propia petición (en memoria solo uno a la vez) y se guarda en disco enseguida;
+// el análisis lee de a dos archivos del disco, así que el servidor (PM2 reinicia a los 500 MB) no necesita tener la carga entera en memoria.
+export const MAX_ARCHIVOS = 30;
 export const MAX_BYTES_ARCHIVO = 15 * 1024 * 1024;
+export const MAX_BYTES_CARGA = 300 * 1024 * 1024;
 export const MAX_TEXTO = 500;
 
 async function consulta() {
@@ -148,52 +152,186 @@ export async function obtenerEspera(id) {
   return filas[0] ? filaEspera(filas[0]) : null;
 }
 
+/** ¿Hay cargas esperando turno o analizándose? */
 export const hayCargaAnalizando = () => analizando.size > 0;
 
 // ---------------------------------------------------------------------------
-// Alta y análisis en segundo plano
+// Subir primero, analizar después
 // ---------------------------------------------------------------------------
+//
+// Una carga tiene dos fases:
+//   1. SUBIR: abrirCarga() crea la carga («subiendo») y cada archivo se manda aparte con recibirArchivo(): queda guardado en el servidor (Storage/archivos/) y anotado como
+//      «recibido», con su hash SHA-256. Cada archivo tiene su propio estado, así la app muestra el progreso por archivo.
+//   2. ANALIZAR: cuando están todos recibidos, iniciarAnalisis() la pone en la cola. El análisis corre en el servidor, en segundo plano y de a pocos archivos a la vez; cerrar la
+//      página no corta nada. Al terminar queda en «Revisar en espera» y el bot avisa por Telegram.
+// Un reinicio del servidor no pierde nada: reanudarCargas() vuelve a poner en la cola lo que estaba analizándose.
 
-/**
- * Crea la carga, guarda los archivos en Storage (archivos/AAAA-MM/carga-N-...) y lanza el análisis sin esperarlo. `archivos`: [{ nombre, buffer, ext }].
- * Devuelve la carga recién creada (estado 'analizando'). Lanza con estado 409 si ya hay otra analizándose.
- */
-export async function crearCarga({ origen = 'app', texto = '', archivos = [] }) {
-  if (hayCargaAnalizando()) {
-    throw Object.assign(new Error('Ya hay una carga analizándose: espera a que termine'), { paso: 'cargas', estado: 409, esValidacion: true });
-  }
+/** El único cerrojo por carga: dos archivos que llegan a la vez no se pisan al anotarse */
+const cerrojos = new Map();
+function conCerrojo(id, fn) {
+  const previo = cerrojos.get(id) ?? Promise.resolve();
+  const actual = previo.then(fn, fn);
+  const cola = actual.catch(() => {});
+  cerrojos.set(id, cola);
+  cola.then(() => { if (cerrojos.get(id) === cola) cerrojos.delete(id); });
+  return actual;
+}
+
+const errorDeCarga = (mensaje, estado = 400) => Object.assign(new Error(mensaje), { paso: 'cargas', estado, esValidacion: true });
+
+async function leerArchivosDeCarga(id) {
+  const query = await consulta();
+  const [filas] = await query('SELECT archivos, estado, texto FROM cargas WHERE id = ?', [id]);
+  if (!filas[0]) return null;
+  return { archivos: leer(filas[0].archivos, []), estado: filas[0].estado, texto: filas[0].texto ?? '' };
+}
+
+async function guardarArchivosDeCarga(id, archivos) {
+  const query = await consulta();
+  await query('UPDATE cargas SET archivos = ?, actualizada = ? WHERE id = ?', [json(archivos), Date.now(), id]);
+}
+
+/** Abre una carga para ir subiéndole archivos (estado «subiendo»). */
+export async function abrirCarga({ origen = 'app', texto = '' } = {}) {
   const query = await consulta();
   const ahora = Date.now();
   const [r] = await query(
-    `INSERT INTO cargas (origen, estado, creada, actualizada, texto, archivos) VALUES (?, 'analizando', ?, ?, ?, ?)`,
-    [origen, ahora, ahora, texto ? String(texto).slice(0, MAX_TEXTO) : null, json(archivos.map(a => ({ nombre: a.nombre, estado: 'analizando' })))]
+    `INSERT INTO cargas (origen, estado, creada, actualizada, texto, archivos) VALUES (?, 'subiendo', ?, ?, ?, '[]')`,
+    [origen, ahora, ahora, texto ? String(texto).slice(0, MAX_TEXTO) : null]
   );
-  const id = Number(r.insertId);
-  analizando.add(id);
+  return obtenerCarga(Number(r.insertId));
+}
 
-  // Guardar en Storage y analizar, ya sin bloquear la respuesta
-  setImmediate(() => ejecutarAnalisis(id, archivos, texto).catch(error => console.error('Error al analizar la carga:', error.code ?? error.name)));
+/**
+ * Guarda un archivo de la carga en el servidor y lo anota como «recibido». Un archivo que se vuelve a mandar con el mismo nombre y el mismo contenido (por ejemplo tras un
+ * corte de red) no se duplica. Devuelve la entrada del archivo: { nombre, estado: 'recibido', bytes, hash }.
+ */
+export async function recibirArchivo(id, { nombre, buffer, ext }) {
+  const nombreLimpio = String(nombre ?? '').replace(/[\\/]/g, '_').slice(0, 120);
+  if (!EXTENSIONES_CARGA.includes(String(ext ?? '').toLowerCase())) throw errorDeCarga(`${nombreLimpio}: solo se aceptan PDF e imágenes (${EXTENSIONES_CARGA.join(', ')})`);
+  if (!buffer?.length) throw errorDeCarga(`${nombreLimpio}: el archivo llegó vacío`);
+  if (buffer.length > MAX_BYTES_ARCHIVO) throw errorDeCarga(`${nombreLimpio}: pasa de ${MAX_BYTES_ARCHIVO / 1024 / 1024} MB`, 413);
+  const hash = calcularHashBuffer(buffer);
+  return conCerrojo(id, async () => {
+    const actual = await leerArchivosDeCarga(id);
+    if (!actual) throw errorDeCarga('No encontré esa carga', 404);
+    if (actual.estado !== 'subiendo') throw errorDeCarga('Esta carga ya no recibe archivos (ya empezó el análisis)', 409);
+    const repetido = actual.archivos.find(a => a.nombre === nombreLimpio && a.hash === hash);
+    if (repetido) return { nombre: repetido.nombre, estado: repetido.estado, bytes: repetido.bytes, hash: repetido.hash };
+    if (actual.archivos.length >= MAX_ARCHIVOS) throw errorDeCarga(`Máximo ${MAX_ARCHIVOS} archivos por carga`);
+    const total = actual.archivos.reduce((s, a) => s + Number(a.bytes ?? 0), 0);
+    if (total + buffer.length > MAX_BYTES_CARGA) throw errorDeCarga(`La carga pasa de ${Math.round(MAX_BYTES_CARGA / 1024 / 1024)} MB en total`, 413);
+    const g = await guardarBuffer('archivos', nombreLimpio, buffer, { prefijo: `carga-${id}-` });
+    const entrada = { nombre: nombreLimpio, estado: 'recibido', ruta: g.ruta, bytes: buffer.length, hash };
+    await guardarArchivosDeCarga(id, [...actual.archivos, entrada]);
+    return { nombre: entrada.nombre, estado: entrada.estado, bytes: entrada.bytes, hash };
+  });
+}
+
+/** «Todos recibidos»: la carga entra a la cola de análisis. Devuelve la carga. Si ya estaba en cola o analizándose, no hace nada. */
+export async function iniciarAnalisis(id) {
+  const actual = await leerArchivosDeCarga(id);
+  if (!actual) throw errorDeCarga('No encontré esa carga', 404);
+  if (['en_cola', 'analizando'].includes(actual.estado)) return obtenerCarga(id);
+  if (actual.estado !== 'subiendo') throw errorDeCarga(`La carga ya está ${actual.estado}`, 409);
+  if (actual.archivos.length === 0 && !actual.texto) throw errorDeCarga('Manda al menos un archivo o un texto');
+  const query = await consulta();
+  await query(`UPDATE cargas SET estado = 'en_cola', actualizada = ? WHERE id = ?`, [Date.now(), id]);
+  encolar(id);
   return obtenerCarga(id);
 }
 
-async function ejecutarAnalisis(id, archivos, texto) {
+/** Crea la carga con todos sus archivos de una vez (la forma antigua: un solo envío). Devuelve la carga ya en cola. */
+export async function crearCarga({ origen = 'app', texto = '', archivos = [] }) {
+  const carga = await abrirCarga({ origen, texto });
+  for (const a of archivos) await recibirArchivo(carga.id, a);
+  return iniciarAnalisis(carga.id);
+}
+
+// La cola: una carga a la vez (dentro de ella, los archivos van de a pocos para no saturar a Gemini)
+let cola = Promise.resolve();
+function encolar(id) {
+  analizando.add(id);
+  cola = cola.then(() => ejecutarAnalisis(id)).catch(error => console.error('Error al analizar la carga:', error.code ?? error.name));
+}
+
+/** Pone en la cola de nuevo lo que estaba analizándose cuando el servidor se detuvo (se llama al arrancar) */
+export async function reanudarCargas() {
+  const query = await consulta();
+  const [filas] = await query(`SELECT id FROM cargas WHERE estado IN ('analizando', 'en_cola') ORDER BY id`);
+  for (const f of filas) {
+    await query(`UPDATE cargas SET estado = 'en_cola', actualizada = ? WHERE id = ?`, [Date.now(), f.id]);
+    encolar(Number(f.id));
+  }
+  return filas.length;
+}
+
+/**
+ * Vuelve a analizar una carga con los archivos que siguen en Storage (con las reglas de ahora: duplicados solo por contenido, texto de la carga, lectura con reintento).
+ * Lo que todavía esperaba en esa carga se descarta (lo que ya se aceptó se queda; la deduplicación por movimiento evita repetirlo). Devuelve la carga en cola.
+ */
+export async function reanalizarCarga(id) {
+  const actual = await leerArchivosDeCarga(id);
+  if (!actual) throw errorDeCarga('No encontré esa carga', 404);
+  if (['subiendo', 'en_cola', 'analizando'].includes(actual.estado)) throw errorDeCarga(`La carga está ${actual.estado}: espera a que termine`, 409);
+  const { resolverArchivo } = await import('../storage.js');
+  const faltan = [];
+  for (const a of actual.archivos) {
+    if (!a.ruta || !(await resolverArchivo(a.ruta))) faltan.push(a.nombre);
+  }
+  if (actual.archivos.length === 0 || faltan.length > 0) {
+    throw errorDeCarga(actual.archivos.length === 0 ? 'Esa carga no tiene archivos' : `Ya no están en el servidor: ${faltan.slice(0, 3).join(', ')}${faltan.length > 3 ? '...' : ''}`, 409);
+  }
+  const query = await consulta();
+  await query(`UPDATE movimientos_en_espera SET estado = 'descartado', motivo = 'Carga reanalizada' WHERE carga_id = ? AND estado = 'pendiente'`, [id]);
+  await guardarArchivosDeCarga(id, actual.archivos.map(a => ({ nombre: a.nombre, estado: 'recibido', ruta: a.ruta, bytes: a.bytes ?? null, hash: a.hash ?? null })));
+  await query(`UPDATE cargas SET estado = 'en_cola', resumen = NULL, error_paso = NULL, error_causa = NULL, actualizada = ? WHERE id = ?`, [Date.now(), id]);
+  encolar(id);
+  return obtenerCarga(id);
+}
+
+async function ejecutarAnalisis(id) {
   const query = await consulta();
   try {
-    for (const a of archivos) {
-      try {
-        const g = await guardarBuffer('archivos', a.nombre, a.buffer, { prefijo: `carga-${id}-` });
-        a.ruta = g.ruta;
-      } catch (error) {
-        a.errorGuardado = describirError(error, 'guardar_archivo', a.nombre).causa;
-      }
-    }
-    const { archivos: resultados, movimientos } = await analizarLote(archivos, texto ? [texto] : [], { cancelado: () => canceladas.has(id) });
-    if (canceladas.has(id)) return;
+    const actual = await leerArchivosDeCarga(id);
+    if (!actual || ['cancelada'].includes(actual.estado) || canceladas.has(id)) return;
+    await query(`UPDATE cargas SET estado = 'analizando', actualizada = ? WHERE id = ?`, [Date.now(), id]);
 
-    resultados.forEach((r, i) => {
-      if (archivos[i]?.ruta) r.ruta = archivos[i].ruta;
-      if (archivos[i]?.errorGuardado && r.estado === 'ok') r.aviso = `no pude guardar el archivo: ${archivos[i].errorGuardado}`;
+    const { resolverArchivo } = await import('../storage.js');
+    const fs = await import('node:fs/promises');
+    const path = await import('node:path');
+    let entradas = actual.archivos;
+    const entradasPorIndice = () => entradas;
+    // Los archivos se leen del disco justo cuando les toca (no están todos en memoria)
+    const aAnalizar = entradas.map(a => ({
+      nombre: a.nombre,
+      ext: path.extname(String(a.nombre)).toLowerCase(),
+      hash: a.hash ?? undefined,
+      leerBuffer: async () => {
+        const abs = await resolverArchivo(a.ruta);
+        if (!abs) throw Object.assign(new Error('el archivo ya no está en el servidor'), { code: 'ENOENT' });
+        return fs.readFile(abs);
+      }
+    }));
+
+    // El estado de cada archivo se va anotando a medida que avanza (la app lo muestra)
+    const anotar = (indice, campos) => conCerrojo(id, async () => {
+      const lista = (await leerArchivosDeCarga(id))?.archivos ?? entradasPorIndice();
+      if (!lista[indice]) return;
+      lista[indice] = { ...lista[indice], ...campos };
+      entradas = lista;
+      await guardarArchivosDeCarga(id, lista);
     });
+
+    const { archivos: resultados, movimientos, preguntaCuenta } = await analizarLote(aAnalizar, actual.texto ? [actual.texto] : [], {
+      cancelado: () => canceladas.has(id),
+      alEmpezar: (i) => anotar(i, { estado: 'analizando' }).catch(() => {}),
+      alArchivo: (i, r) => anotar(i, { ...r }).catch(() => {})
+    });
+    if (canceladas.has(id)) return;
+    // Lo que se guarda por archivo: el resultado del análisis más lo que ya traía (ruta, bytes y hash)
+    // analisis_version 2: analizada con las reglas de ahora (duplicados solo por contenido, texto de la carga, lectura con reintento)
+    const finales = resultados.map((r, i) => ({ ...entradas[i], ...r, ruta: entradas[i]?.ruta, bytes: entradas[i]?.bytes ?? null, hash: r.hash ?? entradas[i]?.hash ?? null, analisis_version: 2 }));
 
     let orden = 0;
     for (const m of movimientos) {
@@ -209,18 +347,18 @@ async function ejecutarAnalisis(id, archivos, texto) {
 
     const duplicados = movimientos.filter(m => m.motivo_codigo === 'duplicado').length;
     const sinVencer = movimientos.filter(m => m.motivo_codigo === 'cartola_sin_vencer').length;
-    const fallidos = resultados.filter(r => !['ok'].includes(r.estado));
-    const resumen = { archivos: resultados, movimientos: movimientos.length, duplicados, sin_vencer: sinVencer, fallidos: fallidos.length };
+    const fallidos = finales.filter(r => !['ok'].includes(r.estado));
+    const resumen = { archivos: finales.map(({ ruta: _r, ...resto }) => resto), movimientos: movimientos.length, duplicados, sin_vencer: sinVencer, fallidos: fallidos.length, pregunta_cuenta: preguntaCuenta };
 
     let estado = movimientos.length > 0 ? 'en_espera' : 'terminada';
     let error = null;
-    if (movimientos.length === 0 && resultados.length > 0 && resultados.every(r => r.estado !== 'ok' && r.estado !== 'ya_importada' && r.estado !== 'repetido')) {
+    if (movimientos.length === 0 && finales.length > 0 && finales.every(r => r.estado !== 'ok' && r.estado !== 'ya_importada' && r.estado !== 'repetido')) {
       estado = 'error';
-      error = { paso: resultados[0].paso ?? 'analizar', causa: `${resultados[0].nombre}: ${resultados[0].causa ?? 'no se pudo leer'}` };
+      error = { paso: finales[0].paso ?? 'analizar', causa: `${finales[0].nombre}: ${finales[0].causa ?? 'no se pudo leer'}` };
     }
     await query(
       'UPDATE cargas SET estado = ?, actualizada = ?, archivos = ?, resumen = ?, error_paso = ?, error_causa = ? WHERE id = ?',
-      [estado, Date.now(), json(resultados), json(resumen), error?.paso ?? null, error?.causa ?? null, id]
+      [estado, Date.now(), json(finales), json(resumen), error?.paso ?? null, error?.causa ? String(error.causa).slice(0, 300) : null, id]
     );
   } catch (error) {
     const d = describirError(error, 'analizar', 'la carga');
@@ -230,11 +368,38 @@ async function ejecutarAnalisis(id, archivos, texto) {
     canceladas.delete(id);
     try {
       const carga = await obtenerCarga(id);
-      if (carga && ['en_espera', 'error'].includes(carga.estado)) await alTerminarAnalisis?.(carga);
+      if (carga && ['en_espera', 'error', 'terminada'].includes(carga.estado)) await alTerminarAnalisis?.(carga);
     } catch (error) {
       console.error('Error al avisar de la carga:', error.code ?? error.name);
     }
   }
+}
+
+/**
+ * Pone una cuenta a todos los movimientos de la carga que siguen sin cuenta (la pregunta única de la carga cuando el texto no calzó con una sola cuenta). Quita la pregunta.
+ * Devuelve { ok, asignados }.
+ */
+export async function asignarCuentaACarga(cargaId, cuentaId) {
+  const query = await consulta();
+  const [cuentas] = await query(`SELECT id, nombre FROM cuentas WHERE id = ? AND activa = 1 AND tipo <> 'cuenta_credito'`, [cuentaId]);
+  if (!cuentas[0]) throw errorDeCarga('Esa cuenta no existe o no está activa');
+  const [filas] = await query(`SELECT id, tipo, categoria_id, motivo_codigo, motivo FROM movimientos_en_espera WHERE carga_id = ? AND estado = 'pendiente' AND cuenta_id IS NULL`, [cargaId]);
+  let asignados = 0;
+  for (const f of filas) {
+    const era = f.motivo_codigo === 'sin_cuenta';
+    const nuevoCodigo = era ? (f.tipo === 'cargo' && !f.categoria_id ? 'categoria_incierta' : null) : f.motivo_codigo;
+    await query(
+      'UPDATE movimientos_en_espera SET cuenta_id = ?, cuenta_nombre = ?, motivo_codigo = ?, motivo = ? WHERE id = ?',
+      [cuentas[0].id, cuentas[0].nombre, nuevoCodigo, era ? (nuevoCodigo ? 'Categoría incierta: ninguna regla calza' : null) : (f.motivo ?? null), f.id]
+    );
+    asignados++;
+  }
+  const [c] = await query('SELECT resumen FROM cargas WHERE id = ?', [cargaId]);
+  const resumen = leer(c[0]?.resumen, null);
+  if (resumen?.pregunta_cuenta) {
+    await query('UPDATE cargas SET resumen = ? WHERE id = ?', [json({ ...resumen, pregunta_cuenta: null }), cargaId]);
+  }
+  return { ok: true, asignados, cuenta: cuentas[0].nombre };
 }
 
 /** Cancela la carga: si se está analizando, detiene el análisis; deja lo que falta en espera como descartado. Usa cancelarTodo del bot si hay gancho. */
@@ -244,7 +409,7 @@ export async function cancelarCarga(id) {
   if (['terminada', 'cancelada'].includes(carga.estado)) {
     throw Object.assign(new Error(`La carga ya está ${carga.estado === 'terminada' ? 'terminada' : 'cancelada'}`), { paso: 'cargas', estado: 409, esValidacion: true });
   }
-  canceladas.add(id);
+  if (analizando.has(id)) canceladas.add(id);
   const query = await consulta();
   await query(`UPDATE cargas SET estado = 'cancelada', actualizada = ? WHERE id = ?`, [Date.now(), id]);
   await query(`UPDATE movimientos_en_espera SET estado = 'descartado', motivo = 'Carga cancelada' WHERE carga_id = ? AND estado = 'pendiente'`, [id]);

@@ -4,7 +4,7 @@
  *
  *   archivos: [{ nombre, buffer, ext }]       textos: ["credito 8263", ...]   (el texto dice de qué cuenta son, igual que el caption en Telegram)
  *
- * Devuelve { archivos: [{ nombre, estado, paso?, causa?, banco?, cantidad? }], movimientos: [...] }. Si falla un archivo, los demás siguen; cada error trae
+ * Devuelve { archivos: [{ nombre, estado, paso?, causa?, banco?, cantidad? }], movimientos: [...], preguntaCuenta }. Si falla un archivo, los demás siguen; cada error trae
  * el paso, el archivo y una causa corta (describirError). Cada movimiento propuesto:
  *   { fecha, monto, tipo, descripcion, categoria_id, categoria_nombre, cuenta_id, cuenta_nombre, cuota_actual, cuota_total, compra_cuota_id, archivo,
  *     motivo_codigo, motivo, vence }
@@ -24,6 +24,7 @@ import { describirError } from '../telegram/errores.js';
 import { fechaHoySantiago } from '../telegram/fechas.js';
 import { cartolaSinVencer, MOTIVO_SIN_VENCER } from '../cartolaAdelantada.js';
 import { glosaNormalizada, mismoValorCuota, cuotaDe } from '../reglasCartola.js';
+import { elegirCuentaPorTexto } from './cuentaPorTexto.js';
 
 async function consulta() {
   return (await import('../db.js')).query;
@@ -72,35 +73,68 @@ export function ultimos4DeTextos(textos) {
 }
 
 /**
- * `opciones`: { hoy, cancelado: () => boolean, alProgreso: (hecho, total) => void }
+ * `archivos`: [{ nombre, ext, buffer? | leerBuffer?: () => Promise<Buffer>, hash? }]. Lo normal es leer cada archivo del disco justo cuando le toca (leerBuffer): así 30
+ * archivos no están todos en memoria a la vez.
+ * `opciones`: { hoy, cancelado: () => boolean, alProgreso: (hecho, total) => void, alEmpezar: (indice) => void, alArchivo: (indice, resultado) => void, concurrencia (2 por defecto) }
+ *
+ * - Un archivo es duplicado SOLO si su contenido es idéntico (SHA-256) a otro de la carga o a uno ya importado: el nombre no cuenta («report-X.pdf», «report-X (1).pdf» y
+ *   «(2)» son archivos distintos). Si dos archivos distintos traen los mismos movimientos, la deduplicación por movimiento ya existente se encarga.
+ * - El análisis va en cola: de a pocos archivos a la vez (para no saturar a Gemini) y sin pedirle nada al usuario.
+ * - El texto de la carga elige la cuenta de los archivos que no traen la suya legible (cuentaPorTexto.js). Si el texto calza con más de una o con ninguna, queda UNA pregunta
+ *   para toda la carga en `preguntaCuenta` (no una por movimiento).
+ * Devuelve { archivos: [...], movimientos: [...], preguntaCuenta: { texto, estado, candidatos: [{ id, nombre }] } | null }.
  */
-export async function analizarLote(archivos, textos = [], { hoy = fechaHoySantiago(), cancelado = () => false, alProgreso = null } = {}) {
-  const resultados = [];
-  const movimientos = [];
-  const vistos = new Set();
+export async function analizarLote(archivos, textos = [], { hoy = fechaHoySantiago(), cancelado = () => false, alProgreso = null, alArchivo = null, alEmpezar = null, concurrencia = null } = {}) {
   const query = await consulta();
   const cuentas = await listarCuentasConBanco();
   const compras = await listarCompras().catch(() => []);
   const deTexto = ultimos4DeTextos(textos);
+  const textoDeCuenta = (textos ?? []).map(t => String(t ?? '').trim()).find(Boolean) ?? '';
+  const porTexto = textoDeCuenta ? elegirCuentaPorTexto(textoDeCuenta, cuentas) : { estado: 'sin_texto', cuenta: null, candidatos: [] };
 
+  const leer = async (a) => (a.leerBuffer ? a.leerBuffer() : a.buffer);
+  const resultados = archivos.map(a => ({ nombre: a.nombre, estado: 'ok' }));
+  const movimientosPorArchivo = archivos.map(() => []);
+
+  // Los hashes primero (el contenido decide qué es un duplicado): el primer archivo con ese contenido se analiza; los demás son repetidos
+  const hashes = [];
   for (let i = 0; i < archivos.length; i++) {
-    if (cancelado()) break;
-    const archivo = archivos[i];
-    const res = { nombre: archivo.nombre, estado: 'ok' };
-    resultados.push(res);
+    const a = archivos[i];
     try {
-      const hash = calcularHashBuffer(archivo.buffer);
-      if (vistos.has(hash)) {
-        Object.assign(res, { estado: 'repetido', paso: 'duplicado', causa: 'está repetido en esta carga' });
-        continue;
-      }
-      vistos.add(hash);
-      if (await cartolaYaImportada(hash)) {
-        Object.assign(res, { estado: 'ya_importada', paso: 'duplicado', causa: 'esta cartola ya fue importada antes' });
-        continue;
-      }
+      hashes[i] = a.hash ?? calcularHashBuffer(await leer(a));
+    } catch {
+      hashes[i] = null;
+    }
+  }
+  const primeroDe = new Map();
+  hashes.forEach((h, i) => { if (h && !primeroDe.has(h)) primeroDe.set(h, i); });
 
-      const analisis = await analizarArchivo(archivo);
+  let sinCuentaPorTexto = false;
+  let hechos = 0;
+
+  async function analizarUno(i) {
+    const archivo = archivos[i];
+    const res = resultados[i];
+    const movimientos = movimientosPorArchivo[i];
+    try {
+      const hash = hashes[i];
+      if (!hash) {
+        Object.assign(res, { estado: 'error', paso: 'leer_archivo', causa: 'no pude leer el archivo guardado' });
+        return;
+      }
+      if (primeroDe.get(hash) !== i) {
+        Object.assign(res, { estado: 'repetido', paso: 'duplicado', causa: `su contenido es idéntico al de «${archivos[primeroDe.get(hash)].nombre}», que va en esta misma carga` });
+        return;
+      }
+      const yaImportada = await cartolaYaImportada(hash);
+      if (yaImportada) {
+        Object.assign(res, { estado: 'ya_importada', paso: 'duplicado', causa: `su contenido es idéntico a una cartola ya importada${yaImportada.nombre_archivo ? ` («${yaImportada.nombre_archivo}»)` : ''}` });
+        return;
+      }
+      res.hash = hash;
+
+      const buffer = await leer(archivo);
+      const analisis = await analizarArchivo({ buffer, ext: archivo.ext, nombre: archivo.nombre });
       if (analisis.estado !== 'ok') {
         Object.assign(res, {
           estado: analisis.estado,
@@ -109,12 +143,12 @@ export async function analizarLote(archivos, textos = [], { hoy = fechaHoySantia
             ? 'el PDF está escaneado y no tiene texto: descarga la cartola desde el banco'
             : (analisis.causa ?? 'no reconocí los movimientos')
         });
-        continue;
+        if (analisis.codigo) res.codigo = analisis.codigo;
+        return;
       }
       res.banco = analisis.banco ?? null;
       res.cantidad = analisis.movimientos.length;
       // Para registrar la cartola al aceptar sus movimientos (cuándo vence y a qué cuota corresponde cada pago)
-      res.hash = hash;
       res.esEstadoTarjeta = Boolean(analisis.esEstadoTarjeta);
       res.vencimiento = analisis.vencimiento ?? null;
       res.facturacion = analisis.facturacion ?? null;
@@ -124,10 +158,14 @@ export async function analizarLote(archivos, textos = [], { hoy = fechaHoySantia
       const digitos = [...deTexto, ...(analisis.ultimos4 ?? [])];
       const deteccion = detectarCuenta({ banco: analisis.banco, ultimos4: digitos }, cuentas);
       let cuenta = deteccion?.cuenta ?? null;
+      let soloPorBanco = deteccion?.por === 'banco';
       // Si existe una tarjeta (manual o automática, aunque esté desactivada) con esos mismos últimos 4, esa es: nunca se crea otra ni queda sin cuenta
-      if (!cuenta || deteccion?.por === 'banco') {
+      if (!cuenta || soloPorBanco) {
         const porDigitos = await tarjetaPorDigitos(query, digitos.filter(u => u.tipo !== 'cuenta').map(u => u.digitos));
-        if (porDigitos) cuenta = porDigitos;
+        if (porDigitos) {
+          cuenta = porDigitos;
+          soloPorBanco = false;
+        }
       }
       // Un estado de cuenta de tarjeta de crédito sin dígitos legibles: si el banco tiene una sola tarjeta de crédito, es esa
       if (!cuenta && analisis.esEstadoTarjeta) {
@@ -135,6 +173,12 @@ export async function analizarLote(archivos, textos = [], { hoy = fechaHoySantia
         const creditos = cuentas.filter(c => c.tipo === 'tarjeta_credito' && (!banco || String(c.banco ?? '').toLowerCase() === banco));
         if (creditos.length === 1) cuenta = creditos[0];
       }
+      // El texto de la carga («debito falabella») elige la cuenta cuando el archivo no trae la suya legible (o solo se dedujo por el banco)
+      if ((!cuenta || soloPorBanco) && porTexto.estado === 'unica') {
+        cuenta = porTexto.cuenta;
+        res.cuentaPorTexto = true;
+      }
+      if (!cuenta && textoDeCuenta && ['ambigua', 'ninguna'].includes(porTexto.estado)) sinCuentaPorTexto = true;
 
       // Duplicados contra lo que ya está guardado en el rango de fechas
       const fechas = analisis.movimientos.map(m => String(m.fecha).slice(0, 10)).sort();
@@ -188,9 +232,29 @@ export async function analizarLote(archivos, textos = [], { hoy = fechaHoySantia
     } catch (error) {
       const d = describirError(error, 'analizar', archivo.nombre);
       Object.assign(res, { estado: 'error', paso: 'analizar', causa: d.causa });
-    } finally {
-      alProgreso?.(i + 1, archivos.length);
     }
   }
-  return { archivos: resultados, movimientos };
+
+  // La cola: de a `concurrencia` archivos a la vez; los resultados y los movimientos conservan el orden de los archivos
+  const hilos = Math.max(1, Math.min(Number(concurrencia ?? process.env.CARGA_CONCURRENCIA) || 2, 6));
+  let siguiente = 0;
+  async function trabajador() {
+    while (siguiente < archivos.length) {
+      if (cancelado()) return;
+      const i = siguiente++;
+      try { alEmpezar?.(i); } catch { /* un aviso de progreso que falla no frena el análisis */ }
+      await analizarUno(i);
+      hechos++;
+      try {
+        alArchivo?.(i, resultados[i]);
+        alProgreso?.(hechos, archivos.length);
+      } catch { /* un aviso de progreso que falla no frena el análisis */ }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(hilos, archivos.length) }, trabajador));
+
+  const preguntaCuenta = sinCuentaPorTexto
+    ? { texto: textoDeCuenta, estado: porTexto.estado, candidatos: porTexto.candidatos.map(c => ({ id: Number(c.id), nombre: c.nombre })) }
+    : null;
+  return { archivos: resultados, movimientos: movimientosPorArchivo.flat(), preguntaCuenta };
 }

@@ -254,6 +254,34 @@ class Repositorio {
     return Carga.fromJson(Map<String, dynamic>.from(j['carga'] as Map));
   }
 
+  // Subir primero, analizar después: se abre la carga, se sube cada archivo (con su progreso) y solo con todos recibidos se inicia el análisis.
+  /// Abre una carga («subiendo») con su texto opcional y devuelve su id.
+  Future<int> abrirCarga({String texto = ''}) async {
+    final j = await _api.post('/cargas', cuerpo: {if (texto.trim().isNotEmpty) 'texto': texto.trim()});
+    return ((Map<String, dynamic>.from(j['carga'] as Map))['id'] as num).toInt();
+  }
+
+  /// Sube UN archivo a la carga; [alProgreso] avisa los bytes enviados y el total.
+  Future<void> subirArchivoACarga(int cargaId, ArchivoSubido a, {void Function(int enviados, int total)? alProgreso}) async {
+    final form = FormData.fromMap({'archivo': MultipartFile.fromBytes(a.bytes, filename: a.nombre)});
+    await _api.post('/cargas/$cargaId/archivos', cuerpo: form, alEnviar: alProgreso);
+  }
+
+  /// «Todos recibidos»: el servidor empieza a analizar (en segundo plano) y avisa por Telegram al terminar.
+  Future<void> iniciarCarga(int cargaId) async {
+    await _api.post('/cargas/$cargaId/iniciar');
+  }
+
+  Future<void> reanalizarCarga(int cargaId) async {
+    await _api.post('/cargas/$cargaId/reanalizar');
+  }
+
+  /// La respuesta a la pregunta única de la carga: de qué cuenta son los movimientos que quedaron sin cuenta.
+  Future<int> asignarCuentaACarga(int cargaId, int cuentaId) async {
+    final j = await _api.post('/cargas/$cargaId/cuenta', cuerpo: {'cuenta_id': cuentaId});
+    return (j['asignados'] as num?)?.toInt() ?? 0;
+  }
+
   Future<void> cancelarCarga(int id) async {
     await _api.post('/cargas/$id/cancelar');
   }

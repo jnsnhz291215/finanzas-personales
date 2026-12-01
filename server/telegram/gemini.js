@@ -421,8 +421,12 @@ const INSTRUCCIONES_CARTOLA = [
  * enmascarado). Devuelve la lista cruda (sin validar) o null si Gemini no está configurado o
  * falla; quien la usa la valida contra el texto original (validarMovimientosIA).
  */
-export async function interpretarMovimientosCartola(textoEnmascarado) {
-  if (!geminiDisponible() || typeof textoEnmascarado !== 'string' || !textoEnmascarado.trim()) return null;
+export async function interpretarMovimientosCartola(textoEnmascarado, { alFallar = null } = {}) {
+  if (!geminiDisponible()) {
+    alFallar?.({ tipo: 'no_disponible' });
+    return null;
+  }
+  if (typeof textoEnmascarado !== 'string' || !textoEnmascarado.trim()) return null;
 
   try {
     const datos = await llamarGemini(
@@ -434,6 +438,9 @@ export async function interpretarMovimientosCartola(textoEnmascarado) {
     return Array.isArray(datos?.movimientos) ? datos.movimientos : null;
   } catch (err) {
     logErrorGemini(err);
+    // Quien llama puede decir la causa exacta: tiempo agotado o un error de Gemini (con su código)
+    const texto = `${err?.name ?? ''} ${err?.codigo ?? ''} ${err?.message ?? ''}`.toLowerCase();
+    alFallar?.({ tipo: /timeout|timed out|tiempo|abort|etimedout/.test(texto) ? 'timeout' : 'error', codigo: err?.http ?? err?.codigo ?? err?.name ?? null });
     return null;
   }
 }

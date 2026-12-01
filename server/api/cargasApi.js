@@ -1,7 +1,13 @@
 /**
  * Cargas de la API (todas exigen token):
- *   POST /cargas               multipart: `archivos` (hasta 10 PDF o imágenes de 15 MB) y `texto` (opcional, por ejemplo «credito 8263»). Responde al
- *                              instante (201) y analiza en segundo plano; una sola carga analizándose a la vez (409 si hay otra).
+ * Subir primero, analizar después (la forma que usa la app):
+ *   POST /cargas               { texto? } (JSON o multipart sin archivos): abre la carga («subiendo») y responde 201 con su id.
+ *   POST /cargas/:id/archivos  multipart con UN archivo en `archivo` (PDF o imagen de hasta 15 MB): se guarda en el servidor y queda «recibido». Hasta 30 archivos y 300 MB por carga.
+ *   POST /cargas/:id/iniciar   «todos recibidos»: la carga entra a la cola de análisis (202). El análisis sigue en el servidor aunque se cierre la página; el resultado queda
+ *                              en «Revisar en espera» y llega un aviso por Telegram.
+ *   POST /cargas/:id/reanalizar   vuelve a analizar los archivos que siguen en Storage con las reglas de ahora
+ *   POST /cargas/:id/cuenta    { cuenta_id }: la respuesta a la pregunta única de la carga cuando su texto no calzó con una sola cuenta
+ * La forma antigua sigue valiendo: POST /cargas multipart con `archivos` (hasta 30) sube todo de una vez y la pone en cola.
  *   GET  /cargas               las últimas cargas, con la cuenta de movimientos en espera por estado
  *   GET  /cargas/:id           la carga con sus movimientos en espera (solo lectura: se resuelven en Telegram con /pendientes)
  *   GET  /cargas/en-espera           los movimientos en espera de todas las cargas, agrupados por glosa y cuenta, en el orden de la revisión
@@ -15,7 +21,10 @@ import path from 'node:path';
 import { ruta, errorDeSolicitud } from './errores.js';
 import { enmascararTexto } from './mascara.js';
 import { listarSecciones, accionMasiva } from '../cargas/revision.js';
-import { crearCarga, listarCargas, obtenerCarga, cancelarCarga, EXTENSIONES_CARGA, MAX_ARCHIVOS, MAX_BYTES_ARCHIVO, MAX_TEXTO } from '../cargas/cargas.js';
+import {
+  crearCarga, abrirCarga, recibirArchivo, iniciarAnalisis, reanalizarCarga, asignarCuentaACarga, listarCargas, obtenerCarga, cancelarCarga,
+  EXTENSIONES_CARGA, MAX_ARCHIVOS, MAX_BYTES_ARCHIVO, MAX_BYTES_CARGA, MAX_TEXTO
+} from '../cargas/cargas.js';
 
 const subida = multer({
   storage: multer.memoryStorage(),
@@ -28,6 +37,27 @@ const subida = multer({
     cb(null, true);
   }
 }).array('archivos', MAX_ARCHIVOS);
+
+// Un archivo por petición (la app los sube uno a uno para mostrar el progreso de cada uno)
+const subidaUno = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_BYTES_ARCHIVO, files: 1, fields: 3, fieldSize: 4 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(String(file.originalname ?? '')).toLowerCase();
+    if (!EXTENSIONES_CARGA.includes(ext)) {
+      return cb(Object.assign(new Error(`${file.originalname}: solo se aceptan PDF e imágenes (${EXTENSIONES_CARGA.join(', ')})`), { esValidacion: true, paso: 'cargas', estado: 400 }));
+    }
+    cb(null, true);
+  }
+}).single('archivo');
+
+function recibirUno(req, res, next) {
+  subidaUno(req, res, (error) => {
+    if (!error) return next();
+    if (error.code === 'LIMIT_FILE_SIZE') return next(errorDeSolicitud('cargas', `Un archivo pasa de ${MAX_BYTES_ARCHIVO / 1024 / 1024} MB`, 413));
+    next(error);
+  });
+}
 
 /** Los errores de multer, con la forma de la API */
 function recibir(req, res, next) {
@@ -48,8 +78,21 @@ export function cargaPublica(c) {
     creada: new Date(c.creada).toISOString(),
     actualizada: new Date(c.actualizada).toISOString(),
     texto: enmascararTexto(c.texto),
-    archivos: (c.archivos ?? []).map(a => ({ nombre: a.nombre, estado: a.estado, paso: a.paso ?? null, causa: a.causa ?? null, banco: a.banco ?? null, cantidad: a.cantidad ?? null })),
-    resumen: c.resumen ? { movimientos: c.resumen.movimientos, duplicados: c.resumen.duplicados, sin_vencer: c.resumen.sin_vencer, fallidos: c.resumen.fallidos } : null,
+    // El estado de cada archivo: recibido, analizando, ok, repetido (contenido idéntico a otro de la carga), ya_importada (contenido idéntico a una cartola ya importada), error...
+    archivos: (c.archivos ?? []).map(a => ({
+      nombre: a.nombre, estado: a.estado, paso: a.paso ?? null, causa: a.causa ?? null, banco: a.banco ?? null, cantidad: a.cantidad ?? null, bytes: a.bytes ?? null,
+      reanalizable: Boolean(a.ruta)
+    })),
+    resumen: c.resumen
+      ? {
+        movimientos: c.resumen.movimientos, duplicados: c.resumen.duplicados, sin_vencer: c.resumen.sin_vencer, fallidos: c.resumen.fallidos,
+        // La pregunta única de la carga: el texto no calzó con una sola cuenta
+        pregunta_cuenta: c.resumen.pregunta_cuenta
+          ? { texto: enmascararTexto(c.resumen.pregunta_cuenta.texto), estado: c.resumen.pregunta_cuenta.estado, candidatos: (c.resumen.pregunta_cuenta.candidatos ?? []).map(x => ({ id: x.id, nombre: enmascararTexto(x.nombre) })) }
+          : null
+      }
+      : null,
+    reanalizable: (c.archivos ?? []).length > 0 && (c.archivos ?? []).every(a => a.ruta) && !['subiendo', 'en_cola', 'analizando'].includes(c.estado),
     error: c.error,
     movimientos_por_estado: c.movimientos && !Array.isArray(c.movimientos) ? c.movimientos : undefined,
     movimientos: Array.isArray(c.movimientos)
@@ -75,9 +118,36 @@ export function rutasCargas() {
       nombre: path.basename(String(f.originalname)).slice(0, 120), buffer: f.buffer, ext: path.extname(String(f.originalname)).toLowerCase()
     }));
     const texto = typeof req.body?.texto === 'string' ? req.body.texto.trim().slice(0, MAX_TEXTO) : '';
-    if (archivos.length === 0 && !texto) throw errorDeSolicitud('cargas', 'Manda al menos un archivo o un texto');
+    // Sin archivos: se abre la carga para ir subiéndolos uno a uno (POST /cargas/:id/archivos) y se inicia con POST /cargas/:id/iniciar
+    if (archivos.length === 0) {
+      const carga = await abrirCarga({ origen: 'app', texto });
+      return res.status(201).json({ carga: cargaPublica(carga), limites: { archivos: MAX_ARCHIVOS, bytes_por_archivo: MAX_BYTES_ARCHIVO, bytes_por_carga: MAX_BYTES_CARGA } });
+    }
     const carga = await crearCarga({ origen: 'app', texto, archivos });
     res.status(201).json({ carga: cargaPublica(carga) });
+  }));
+
+  router.post('/:id/archivos', recibirUno, ruta(async (req, res) => {
+    const id = idDe(req);
+    if (!req.file) throw errorDeSolicitud('cargas', 'Manda el archivo en el campo «archivo»');
+    const archivo = await recibirArchivo(id, {
+      nombre: path.basename(String(req.file.originalname)).slice(0, 120), buffer: req.file.buffer, ext: path.extname(String(req.file.originalname)).toLowerCase()
+    });
+    res.status(201).json({ archivo: { nombre: archivo.nombre, estado: archivo.estado, bytes: archivo.bytes } });
+  }));
+
+  router.post('/:id/iniciar', ruta(async (req, res) => {
+    res.status(202).json({ carga: cargaPublica(await iniciarAnalisis(idDe(req))) });
+  }));
+
+  router.post('/:id/reanalizar', ruta(async (req, res) => {
+    res.status(202).json({ carga: cargaPublica(await reanalizarCarga(idDe(req))) });
+  }));
+
+  router.post('/:id/cuenta', ruta(async (req, res) => {
+    const cuentaId = Number(req.body?.cuenta_id);
+    if (!Number.isInteger(cuentaId) || cuentaId <= 0) throw errorDeSolicitud('cargas', 'cuenta_id debe ser un número entero positivo');
+    res.json(await asignarCuentaACarga(idDe(req), cuentaId));
   }));
 
   router.get('/', ruta(async (_req, res) => {

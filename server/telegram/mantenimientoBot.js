@@ -88,7 +88,7 @@ export const TAREAS = [
     confirmar: true,
     async ejecutar() {
       const { ejecutarCorrecciones, lineasDeCorrecciones } = await import('../correccionesDatos.js');
-      return lineasDeCorrecciones(await ejecutarCorrecciones({ aplicar: true }));
+      return lineasDeCorrecciones(await ejecutarCorrecciones({ aplicar: true, reanalizarCargas: true }));
     }
   },
   {

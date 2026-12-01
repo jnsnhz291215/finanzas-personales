@@ -10,6 +10,7 @@
  * Por bloques (el número es la carga): epC confirmar todas las compras en cuotas · epV revisar una por una · epN ninguna es mía (pregunta) · epD sí, descartarlas · epW volver ·
  * epO sí, todos (otros cobros) · epU revisar uno por uno · epM marcar cuáles no · epK_<carga>_<n> marcar/desmarcar la fila n · epG listo (descarta lo marcado y acepta el resto) ·
  * epP_<carga>_<página> cambiar de página (30 líneas por página, en el mismo mensaje).
+ * epQ_<carga>_<cuenta> la cuenta de los movimientos de esa carga que quedaron sin cuenta (la pregunta única de la carga cuando su texto no calzó con una sola).
  * Grupos (la misma glosa y cuenta): epe_<rep> aceptar todos · epg_<rep> cambiar categoría · epi_<rep>_<cat> elegir categoría · epj_<rep> ver uno por uno ·
  * epp_<rep> descartar todos · epR_<mov>_<cat> recordar la categoría para esa glosa (crea una regla).
  * Toda la revisión ocurre en UN solo mensaje que se edita (editMessageText) con un contador; no se manda un «Aceptado» por cada uno.
@@ -27,7 +28,7 @@ import { resumirCuotas, agruparOtrosCobros } from '../cargas/resumenCuotas.js';
 import { pendientesDeTodas, ordenarYAgrupar, esFlujoEspecial, aceptarSinDudas, textoResultadoSinDudas, recordarRegla, claveDeGrupo, esDudaReal, razonDeDuda } from '../cargas/revision.js';
 import {
   cargasEnEspera, obtenerCarga, movimientosPendientes, obtenerEspera, editarEspera, aceptarEspera, descartarEspera, guardarDatosEspera, posponerHastaVencer, fijarEstadoCarga, cerrarSiCompleta,
-  guardarAviso, fijarRecordatorio, marcarRecordatorioEnviado, vencidosPorPreguntar, marcarRepreguntado, registrarAlTerminar, registrarCancelador
+  guardarAviso, asignarCuentaACarga, fijarRecordatorio, marcarRecordatorioEnviado, vencidosPorPreguntar, marcarRepreguntado, registrarAlTerminar, registrarCancelador
 } from '../cargas/cargas.js';
 
 const VIDA_PREGUNTA_MS = 15 * 60 * 1000;
@@ -336,13 +337,34 @@ export function crearCargasBot(ctx) {
   async function avisar(carga) {
     const chatId = chatPrincipal();
     if (!chatId) return;
+    // Los archivos que no se pudieron leer o eran idénticos a otros: el aviso dice cuáles y por qué
+    const problemas = (carga.archivos ?? []).filter(a => a.estado && a.estado !== 'ok').slice(0, 8);
+    const lineaProblemas = problemas.length
+      ? `\n\n${problemas.map(a => `• ${esc(a.nombre)}: ${esc(a.causa ?? a.estado)}`).join('\n')}`
+      : '';
     if (carga.estado === 'error') {
-      await enviar(chatId, `No pude analizar la carga del ${esc(fechaYHora(carga.creada))}.\n${esc(carga.error?.paso ?? 'analizar')}: ${esc(carga.error?.causa ?? 'sin detalle')}`, {
+      await enviar(chatId, `No pude analizar la carga del ${esc(fechaYHora(carga.creada))}.\n${esc(carga.error?.paso ?? 'analizar')}: ${esc(carga.error?.causa ?? 'sin detalle')}${lineaProblemas}`, {
         reply_markup: { inline_keyboard: [botonCerrar()] }
       });
       return;
     }
+    if (carga.estado === 'terminada') {
+      await enviar(chatId, `Terminé de analizar la carga del ${esc(fechaYHora(carga.creada))}: no encontré movimientos nuevos.${lineaProblemas}`, { reply_markup: { inline_keyboard: [botonCerrar()] } });
+      return;
+    }
     await actualizarAviso(chatId, { nueva: carga });
+    if (lineaProblemas) await enviar(chatId, `Algunos archivos de esa carga no se analizaron:${lineaProblemas}`, { reply_markup: { inline_keyboard: [botonCerrar()] } });
+    // El texto de la carga no calzó con una sola cuenta: se pregunta UNA vez para toda la carga (no por movimiento)
+    const pregunta = carga.resumen?.pregunta_cuenta;
+    if (pregunta) {
+      let candidatos = pregunta.candidatos ?? [];
+      if (candidatos.length === 0) candidatos = (await listarCuentasConBanco()).map(c => ({ id: Number(c.id), nombre: c.nombre })).slice(0, 12);
+      await enviar(chatId,
+        `${pregunta.estado === 'ambigua' ? `«${esc(pregunta.texto)}» calza con más de una cuenta` : `No encontré ninguna cuenta que calce con «${esc(pregunta.texto)}»`}. ` +
+        'Elige de cuál son los movimientos de esa carga que quedaron sin cuenta (una sola vez para todos):',
+        { reply_markup: { inline_keyboard: [...candidatos.map(c => [{ text: String(c.nombre).slice(0, 40), callback_data: `epQ_${carga.id}_${c.id}` }]), botonCerrar()] } }
+      );
+    }
   }
 
   async function actualizarAviso(chatId, { nueva = null, texto = null } = {}) {
@@ -678,13 +700,19 @@ export function crearCargasBot(ctx) {
       const [a, b] = resto.split('_');
       const id = Number(a);
       // Un botón de un mensaje viejo (o tras reiniciar el bot): la revisión se retoma desde ese movimiento, en ese mismo mensaje
-      if (!['r', 'l', 'o'].includes(tipo) && !revisiones.has(chatId)) {
+      if (!['r', 'l', 'o', 'Q'].includes(tipo) && !revisiones.has(chatId)) {
         const deCarga = 'tCVNDWOUMKGP'.includes(tipo);
         const carga = deCarga ? id : (await obtenerEspera(id))?.carga_id ?? null;
         await abrirSesion(chatId, carga || null, messageId, 'CVNDW'.includes(tipo) ? 'cuotas' : 'OUMKGP'.includes(tipo) ? 'otros' : 'detalle');
       }
       switch (tipo) {
         // Bloques: compras en cuotas (C V N D W) y otros cobros (O U M K G P); el número es la carga
+        // La respuesta a la pregunta única de la carga: de qué cuenta son los movimientos que quedaron sin cuenta
+        case 'Q': {
+          const r = await asignarCuentaACarga(id, Number(b));
+          await editar(`Listo: puse <b>${esc(r.cuenta)}</b> a ${r.asignados} movimiento${r.asignados === 1 ? '' : 's'} de esa carga.`, { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
+          break;
+        }
         // «Sí, junto con otra cosa»: la transferencia incluía un gasto fijo y algo más
         case 'J': {
           const r = await aceptarEspera(id, { junto: true });

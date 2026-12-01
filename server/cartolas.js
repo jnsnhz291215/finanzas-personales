@@ -732,6 +732,17 @@ export function enmascararTextoCartola(texto) {
     .replace(/\d{9,}/g, '[cuenta]');
 }
 
+/**
+ * El texto de una cartola para el log de PM2: sin RUT, correos ni números de cuenta o de tarjeta completos (también los que traen X: «XXXX XXX2 0320 8263»).
+ * Solo se deja a la vista el final (····8263) para poder reconocer de qué tarjeta es.
+ */
+export function enmascararParaLog(texto) {
+  return enmascararTextoCartola(String(texto ?? ''))
+    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '[correo]')
+    .replace(/\b(?:[Xx*•\d]{4}[ -]?){2,3}[Xx*•\d]{0,4}(\d{4})\b/g, '[tarjeta ····$1]')
+    .replace(/\b\d{9,}\b/g, '[número]');
+}
+
 function fechaISOValida(texto) {
   if (typeof texto !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(texto)) return false;
   const [a, m, d] = texto.split('-').map(Number);
@@ -781,10 +792,11 @@ export async function analizarPDF(buffer, { interpretarConIA = null } = {}) {
   let texto = '';
   try {
     texto = await extraerTextoPDF(buffer);
-  } catch {
-    return { movimientos: [], origen: null, legible: false, escaneado: false, banco: null, ultimos4: [] };
+  } catch (error) {
+    return { movimientos: [], origen: null, legible: false, escaneado: false, banco: null, ultimos4: [], diagnostico: { extractor: 'pdf-parse', lineas: [], fallo: String(error?.message ?? 'no se pudo extraer el texto').slice(0, 120) } };
   }
-  if (pdfSinTexto(texto)) return { movimientos: [], origen: null, legible: false, escaneado: true, banco: null, ultimos4: [] };
+  const lineasDeLog = () => enmascararParaLog(texto).split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 30);
+  if (pdfSinTexto(texto)) return { movimientos: [], origen: null, legible: false, escaneado: true, banco: null, ultimos4: [], diagnostico: { extractor: 'pdf-parse', lineas: lineasDeLog() } };
 
   // Banco o institución que aparece primero en el texto (sirve para sugerir la cuenta)
   const banco = buscarBanco(normalizar(texto))?.nombre ?? null;
@@ -797,13 +809,20 @@ export async function analizarPDF(buffer, { interpretarConIA = null } = {}) {
     return { movimientos: reglas.movimientos, origen: 'reglas', legible: true, banco, ultimos4, esEstadoTarjeta: reglas.esEstadoTarjeta, ...datosDeEstado(texto) };
   }
 
+  const ia = { intentada: false, fallo: null, devolvio: null };
   if (interpretarConIA) {
-    const lista = await interpretarConIA(enmascararTextoCartola(texto));
+    ia.intentada = true;
+    const lista = await interpretarConIA(enmascararTextoCartola(texto), (fallo) => { ia.fallo = fallo; });
+    ia.devolvio = Array.isArray(lista) ? lista.length : null;
     const { movimientos } = validarMovimientosIA(lista, texto);
     if (movimientos.length > 0) return { movimientos, origen: 'ia', legible: true, banco, ultimos4, ...datosDeEstado(texto) };
   }
 
-  return { movimientos: [], origen: null, legible: true, banco, ultimos4, esEstadoTarjeta: reglas.esEstadoTarjeta };
+  return {
+    movimientos: [], origen: null, legible: true, banco, ultimos4, esEstadoTarjeta: reglas.esEstadoTarjeta,
+    // Para decir la causa exacta y dejar el rastro en el log: qué extractor se usó, qué vieron las reglas y la IA, y las primeras líneas (enmascaradas)
+    diagnostico: { extractor: 'pdf-parse', lineas: lineasDeLog(), caracteres: texto.length, reglas: { movimientos: reglas.movimientos.length, sinTipo: reglas.sinTipo, filasTarjeta: reglas.filasTarjeta ?? 0 }, ia }
+  };
 }
 
 /** Lee el texto de una cartola ya extraído (por ejemplo el OCR de una foto): solo reglas, sin IA. */

@@ -842,15 +842,19 @@ class MovimientoEspera {
 
 /// Un archivo de una carga con lo que se pudo leer (o por qué no).
 class ArchivoCarga {
-  const ArchivoCarga({required this.nombre, required this.estado, this.paso, this.causa, this.cantidad});
+  const ArchivoCarga({required this.nombre, required this.estado, this.paso, this.causa, this.cantidad, this.bytes});
 
   final String nombre;
+
+  /// 'recibido' (guardado en el servidor, esperando su turno) | 'analizando' | 'ok' | 'repetido' (contenido idéntico a otro de la carga) | 'ya_importada' |
+  /// 'escaneado' | 'no_reconocido' | 'ilegible' | 'error'.
   final String estado;
   final String? paso;
   final String? causa;
   final int? cantidad;
+  final int? bytes;
 
-  bool get fallo => estado != 'ok' && estado != 'analizando';
+  bool get fallo => !['ok', 'analizando', 'recibido'].contains(estado);
 
   factory ArchivoCarga.fromJson(Map<String, dynamic> j) => ArchivoCarga(
         nombre: _txt(j['nombre']) ?? 'archivo',
@@ -858,10 +862,31 @@ class ArchivoCarga {
         paso: _txt(j['paso']),
         causa: _txt(j['causa']),
         cantidad: j['cantidad'] == null ? null : _int(j['cantidad']),
+        bytes: j['bytes'] == null ? null : _int(j['bytes']),
       );
 }
 
-/// Una carga: lo que se subió y el estado del análisis. 'analizando' | 'en_espera' | 'resolviendo' | 'terminada' | 'cancelada' | 'error'.
+/// La pregunta única de una carga cuando su texto no calzó con una sola cuenta.
+class PreguntaCuenta {
+  const PreguntaCuenta({required this.texto, required this.estado, required this.candidatos});
+
+  final String texto;
+
+  /// 'ambigua' (calza con más de una) | 'ninguna'.
+  final String estado;
+  final List<({int id, String nombre})> candidatos;
+
+  static PreguntaCuenta? desde(Object? j) {
+    if (j is! Map) return null;
+    return PreguntaCuenta(
+      texto: _txt(j['texto']) ?? '',
+      estado: _txt(j['estado']) ?? 'ninguna',
+      candidatos: [for (final c in _lista(j['candidatos'])) (id: _int(c['id']), nombre: _txt(c['nombre']) ?? '')],
+    );
+  }
+}
+
+/// Una carga: lo que se subió y el estado del análisis. 'subiendo' | 'en_cola' | 'analizando' | 'en_espera' | 'resolviendo' | 'terminada' | 'cancelada' | 'error'.
 class Carga {
   const Carga({
     required this.id,
@@ -876,11 +901,19 @@ class Carga {
     this.errorPaso,
     this.errorCausa,
     this.lista,
+    this.reanalizable = false,
+    this.preguntaCuenta,
   });
 
   final int id;
   final String estado;
   final DateTime creada;
+
+  /// Los archivos siguen en el servidor: se puede volver a analizar.
+  final bool reanalizable;
+
+  /// El texto de la carga no calzó con una sola cuenta: se elige una vez para toda la carga.
+  final PreguntaCuenta? preguntaCuenta;
   final String? texto;
   final List<ArchivoCarga> archivos;
   final int movimientos;
@@ -895,7 +928,10 @@ class Carga {
   /// Los movimientos en espera (solo en el detalle).
   final List<MovimientoEspera>? lista;
 
-  bool get analizando => estado == 'analizando';
+  /// Todavía hay algo que hacer en el servidor (subiendo, esperando turno o analizando): la pantalla refresca sola.
+  bool get analizando => ['subiendo', 'en_cola', 'analizando'].contains(estado);
+  bool get enCola => estado == 'en_cola';
+  bool get subiendo => estado == 'subiendo';
 
   factory Carga.fromJson(Map<String, dynamic> j) {
     final resumen = j['resumen'] is Map ? Map<String, dynamic>.from(j['resumen'] as Map) : <String, dynamic>{};
@@ -916,6 +952,8 @@ class Carga {
       errorPaso: error == null ? null : _txt(error['paso']),
       errorCausa: error == null ? null : _txt(error['causa']),
       lista: j['movimientos'] is List ? _lista(j['movimientos']).map(MovimientoEspera.fromJson).toList() : null,
+      reanalizable: j['reanalizable'] == true,
+      preguntaCuenta: PreguntaCuenta.desde(resumen['pregunta_cuenta']),
     );
   }
 }

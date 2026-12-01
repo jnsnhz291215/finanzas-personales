@@ -139,6 +139,8 @@ async function iniciar() {
 
     // Iniciar bot de Telegram (si está configurado)
     await iniciarBot();
+    // Lo que estaba analizándose cuando el servidor se detuvo vuelve a la cola (con el bot ya listo para avisar al terminar)
+    import('./cargas/cargas.js').then(c => c.reanudarCargas()).then(n => { if (n > 0) console.log(`✓ ${n} carga(s) que estaban analizándose volvieron a la cola`); }).catch(e => console.error('Error al reanudar las cargas:', e.code ?? e.name));
 
     // Sin web, el bot es lo único que mantiene vivo el proceso
     if (!hayWeb && !hayApi && !process.env.TELEGRAM_BOT_TOKEN) {

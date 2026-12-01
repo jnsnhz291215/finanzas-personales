@@ -9,15 +9,28 @@ import '../api/api_error.dart';
 import '../api/modelos.dart';
 import '../estado/proveedores.dart';
 import '../formato.dart';
+import '../tema.dart';
 import '../ui/shell.dart';
 import 'revisar_en_espera.dart';
 import '../ui/zona_arrastre.dart';
 import '../ui/widgets.dart';
 
 const _extensiones = ['pdf', 'jpg', 'jpeg', 'png'];
+const _maxArchivos = 30;
 
-/// Carga de archivos y texto en formato chat: abajo se sube; arriba están las cargas como burbujas (lo que subiste y la respuesta del sistema). El
-/// servidor las analiza y deja cada movimiento «en espera»; se resuelven en Telegram con /pendientes.
+/// Un archivo que se está subiendo: pendiente, subiendo (con su avance), recibido por el servidor o con error.
+class _Subida {
+  _Subida(this.archivo);
+
+  final ArchivoSubido archivo;
+  String estado = 'pendiente';
+  double avance = 0;
+  String? error;
+}
+
+/// Carga de archivos y texto en formato chat: abajo se sube; arriba están las cargas como burbujas (lo que subiste y la respuesta del sistema). Primero se suben
+/// y guardan TODOS los archivos (con su progreso, uno por uno) y solo cuando todos están recibidos empieza el análisis, en el servidor y en segundo plano: cerrar la página
+/// después de «todos recibidos» no corta nada. El resultado queda en «Revisar en espera» y llega un aviso por Telegram.
 class PantallaCarga extends ConsumerStatefulWidget {
   const PantallaCarga({super.key});
 
@@ -33,6 +46,10 @@ class _PantallaCargaState extends ConsumerState<PantallaCarga> {
   bool _subiendo = false;
   Object? _error;
   int _vistas = 0;
+
+  // La subida en curso: la carga abierta en el servidor y el estado de cada archivo
+  int? _cargaAbierta;
+  List<_Subida> _subidas = [];
 
   @override
   void initState() {
@@ -60,6 +77,7 @@ class _PantallaCargaState extends ConsumerState<PantallaCarga> {
         for (final f in r.files) {
           if (f.bytes != null) _adjuntos.add(ArchivoSubido(nombre: f.name, bytes: f.bytes!));
         }
+        _limitar();
       });
     } catch (e) {
       setState(() => _error = e);
@@ -72,24 +90,115 @@ class _PantallaCargaState extends ConsumerState<PantallaCarga> {
     setState(() {
       _adjuntos.addAll([for (final a in archivos) ArchivoSubido(nombre: a.nombre, bytes: a.bytes)]);
       if (rechazados > 0) _error = const ApiError(paso: 'cargas', causa: 'Solo se aceptan PDF e imágenes (jpg, jpeg, png).');
+      _limitar();
     });
   }
 
+  /// Hasta 30 archivos por carga (el resto no se agrega) y 15 MB cada uno.
+  void _limitar() {
+    _adjuntos.removeWhere((a) => a.bytes.length > 15 * 1024 * 1024);
+    if (_adjuntos.length > _maxArchivos) {
+      _adjuntos.removeRange(_maxArchivos, _adjuntos.length);
+      _error = const ApiError(paso: 'cargas', causa: 'Máximo 30 archivos por carga (hasta 15 MB cada uno): dejé los primeros 30.');
+    }
+  }
+
+  /// Fase 1: se abre la carga y se sube cada archivo, con su progreso. Fase 2: solo si todos quedaron recibidos, empieza el análisis en el servidor.
+  /// Si un archivo falla (se cortó la red, por ejemplo), los demás siguen y se puede reintentar sin volver a mandar los que ya llegaron.
   Future<void> _enviar() async {
-    if (_subiendo || (_adjuntos.isEmpty && _texto.text.trim().isEmpty)) return;
+    if (_subiendo || (_adjuntos.isEmpty && _texto.text.trim().isEmpty && _subidas.isEmpty)) return;
     setState(() {
       _subiendo = true;
       _error = null;
+      if (_subidas.isEmpty) _subidas = [for (final a in _adjuntos) _Subida(a)];
+      for (final s in _subidas.where((s) => s.estado == 'error')) {
+        s.estado = 'pendiente';
+        s.error = null;
+      }
     });
+    final repo = ref.read(repositorioProvider);
     try {
-      await ref.read(repositorioProvider).subirCarga(texto: _texto.text, archivos: List.of(_adjuntos));
-      _texto.clear();
-      _adjuntos.clear();
+      _cargaAbierta ??= await repo.abrirCarga(texto: _texto.text);
       ref.invalidate(cargasProvider);
+      for (final s in _subidas.where((s) => s.estado != 'recibido')) {
+        if (!mounted) return;
+        setState(() {
+          s.estado = 'subiendo';
+          s.avance = 0;
+        });
+        try {
+          await repo.subirArchivoACarga(_cargaAbierta!, s.archivo, alProgreso: (enviados, total) {
+            if (mounted && total > 0) setState(() => s.avance = enviados / total);
+          });
+          if (mounted) setState(() => s.estado = 'recibido');
+        } catch (e) {
+          if (mounted) {
+            setState(() {
+              s.estado = 'error';
+              s.error = ApiError.desde(e).causa;
+            });
+          }
+        }
+      }
+      if (_subidas.every((s) => s.estado == 'recibido')) await _iniciar();
     } catch (e) {
       _error = e;
     } finally {
       if (mounted) setState(() => _subiendo = false);
+    }
+  }
+
+  /// «Todos recibidos»: empieza el análisis en el servidor. Desde aquí cerrar la página no corta nada.
+  Future<void> _iniciar() async {
+    final id = _cargaAbierta;
+    if (id == null) return;
+    await ref.read(repositorioProvider).iniciarCarga(id);
+    _texto.clear();
+    _adjuntos.clear();
+    _subidas = [];
+    _cargaAbierta = null;
+    ref.invalidate(cargasProvider);
+  }
+
+  /// Algunos archivos no subieron: se deja de lado lo que falló y se analiza lo que sí llegó.
+  Future<void> _iniciarConLosRecibidos() async {
+    setState(() {
+      _subidas.removeWhere((s) => s.estado != 'recibido');
+      _error = null;
+    });
+    try {
+      if (_subidas.isEmpty && _cargaAbierta != null) {
+        await ref.read(repositorioProvider).cancelarCarga(_cargaAbierta!);
+        _subidas = [];
+        _cargaAbierta = null;
+        _adjuntos.clear();
+        ref.invalidate(cargasProvider);
+        return;
+      }
+      await _iniciar();
+    } catch (e) {
+      if (mounted) setState(() => _error = e);
+    }
+  }
+
+  Future<void> _reanalizar(Carga c) async {
+    try {
+      await ref.read(repositorioProvider).reanalizarCarga(c.id);
+      ref.invalidate(cargasProvider);
+      ref.invalidate(enEsperaProvider);
+    } catch (e) {
+      if (mounted) avisar(context, ApiError.desde(e).causa);
+    }
+  }
+
+  Future<void> _elegirCuenta(Carga c, int cuentaId) async {
+    try {
+      final n = await ref.read(repositorioProvider).asignarCuentaACarga(c.id, cuentaId);
+      ref.invalidate(cargasProvider);
+      ref.invalidate(enEsperaProvider);
+      if (mounted) avisar(context, 'Listo: puse la cuenta a $n movimiento${n == 1 ? '' : 's'}.');
+    } catch (e) {
+      if (mounted) avisar(context, ApiError.desde(e).causa);
     }
   }
 
@@ -114,7 +223,6 @@ class _PantallaCargaState extends ConsumerState<PantallaCarga> {
   Widget build(BuildContext context) {
     final cargas = ref.watch(cargasProvider);
     final lista = cargas.value;
-    final hayAnalizando = lista?.any((c) => c.analizando) ?? false;
 
     Widget historial;
     if (lista == null) {
@@ -133,7 +241,7 @@ class _PantallaCargaState extends ConsumerState<PantallaCarga> {
       historial = ListView(
         controller: _scroll,
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-        children: [for (final c in orden) _Conversacion(carga: c, alCancelar: () => _cancelar(c))],
+        children: [for (final c in orden) _Conversacion(carga: c, alCancelar: () => _cancelar(c), alReanalizar: () => _reanalizar(c), alElegirCuenta: (id) => _elegirCuenta(c, id))],
       );
     }
 
@@ -156,12 +264,13 @@ class _PantallaCargaState extends ConsumerState<PantallaCarga> {
             _Compositor(
               texto: _texto,
               adjuntos: _adjuntos,
+              subidas: _subidas,
               subiendo: _subiendo,
-              bloqueado: hayAnalizando,
               error: _error,
               alAdjuntar: _elegirArchivos,
               alQuitar: (a) => setState(() => _adjuntos.remove(a)),
               alEnviar: _enviar,
+              alIniciarConLosRecibidos: _iniciarConLosRecibidos,
             ),
           ]),
         ),
@@ -174,24 +283,26 @@ class _Compositor extends StatelessWidget {
   const _Compositor({
     required this.texto,
     required this.adjuntos,
+    required this.subidas,
     required this.subiendo,
-    required this.bloqueado,
     required this.error,
     required this.alAdjuntar,
     required this.alQuitar,
     required this.alEnviar,
+    required this.alIniciarConLosRecibidos,
   });
 
   final TextEditingController texto;
   final List<ArchivoSubido> adjuntos;
-  final bool subiendo;
 
-  /// Ya hay una carga analizándose: el servidor solo acepta una a la vez.
-  final bool bloqueado;
+  /// La subida en curso, archivo por archivo (vacía si no se está subiendo nada).
+  final List<_Subida> subidas;
+  final bool subiendo;
   final Object? error;
   final VoidCallback alAdjuntar;
   final ValueChanged<ArchivoSubido> alQuitar;
   final VoidCallback alEnviar;
+  final VoidCallback alIniciarConLosRecibidos;
 
   @override
   Widget build(BuildContext context) {
@@ -202,7 +313,56 @@ class _Compositor extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           if (error != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: ErrorBanner(error: ApiError.desde(error!))),
-          if (adjuntos.isNotEmpty)
+          if (subidas.isNotEmpty) ...[
+            // Fase 1: el progreso de cada archivo (subiendo, recibido, error)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 220),
+              child: SingleChildScrollView(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  for (final s in subidas)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Row(children: [
+                        switch (s.estado) {
+                          'recibido' => FaIcon(FontAwesomeIcons.circleCheck, size: 13, color: colorIngreso(context)),
+                          'error' => FaIcon(FontAwesomeIcons.circleExclamation, size: 13, color: tema.colorScheme.error),
+                          'subiendo' => const SizedBox(width: 13, height: 13, child: CircularProgressIndicator(strokeWidth: 2)),
+                          _ => const FaIcon(FontAwesomeIcons.clock, size: 13),
+                        },
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text(s.archivo.nombre, overflow: TextOverflow.ellipsis, style: tema.textTheme.bodySmall),
+                            if (s.estado == 'subiendo') LinearProgressIndicator(value: s.avance, minHeight: 3),
+                            if (s.estado == 'error') Text(s.error ?? 'No se pudo subir', style: TextStyle(fontSize: 12, color: tema.colorScheme.error)),
+                          ]),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          switch (s.estado) { 'recibido' => 'Recibido', 'subiendo' => 'Subiendo ${(s.avance * 100).round()}%', 'error' => 'Error', _ => 'En espera' },
+                          style: tema.textTheme.bodySmall,
+                        ),
+                      ]),
+                    ),
+                ]),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8, top: 4),
+              child: subidas.any((s) => s.estado == 'error') && !subiendo
+                  ? Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                      Text('No se analiza nada hasta que lleguen todos.', style: tema.textTheme.bodySmall),
+                      FilledButton.tonalIcon(onPressed: alEnviar, icon: const FaIcon(FontAwesomeIcons.rotateRight, size: 13), label: const Text('Reintentar los que fallaron')),
+                      TextButton(onPressed: alIniciarConLosRecibidos, child: const Text('Seguir solo con los recibidos')),
+                    ])
+                  : Text(
+                      subiendo
+                          ? 'Subiendo ${subidas.where((s) => s.estado == 'recibido').length} de ${subidas.length}. Cuando lleguen todos empieza el análisis en el servidor: puedes cerrar la página después.'
+                          : 'Listo para subir.',
+                      style: tema.textTheme.bodySmall,
+                    ),
+            ),
+          ] else if (adjuntos.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: Wrap(spacing: 6, runSpacing: 6, children: [
@@ -215,28 +375,28 @@ class _Compositor extends StatelessWidget {
               ]),
             ),
           Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-            IconButton(tooltip: 'Adjuntar archivos', onPressed: subiendo ? null : alAdjuntar, icon: const FaIcon(FontAwesomeIcons.paperclip, size: 18)),
+            IconButton(tooltip: 'Adjuntar archivos', onPressed: (subiendo || subidas.isNotEmpty) ? null : alAdjuntar, icon: const FaIcon(FontAwesomeIcons.paperclip, size: 18)),
             Expanded(
               child: TextField(
                 controller: texto,
                 minLines: 1,
                 maxLines: 4,
                 maxLength: 500,
-                decoration: const InputDecoration(hintText: 'Texto opcional: «credito 8263»', counterText: ''),
+                decoration: const InputDecoration(hintText: 'Texto opcional: «debito falabella», «credito 8263»', counterText: ''),
                 onSubmitted: (_) => alEnviar(),
               ),
             ),
             const SizedBox(width: 4),
             IconButton.filled(
-              tooltip: bloqueado ? 'Hay una carga analizándose: espera a que termine' : 'Enviar',
-              onPressed: (subiendo || bloqueado) ? null : alEnviar,
+              tooltip: 'Subir',
+              onPressed: subiendo ? null : alEnviar,
               icon: subiendo
                   ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                   : const FaIcon(FontAwesomeIcons.paperPlane, size: 16),
             ),
           ]),
           Text(
-            'PDF o imágenes, hasta 10 archivos de 15 MB. En escritorio puedes arrastrarlos aquí.',
+            'PDF o imágenes, hasta 30 archivos de 15 MB. Primero se suben todos y después se analizan en el servidor. En escritorio puedes arrastrarlos aquí.',
             style: tema.textTheme.bodySmall,
           ),
         ]),
@@ -247,10 +407,12 @@ class _Compositor extends StatelessWidget {
 
 /// Lo que subiste (a la derecha) y la respuesta del sistema (a la izquierda)
 class _Conversacion extends ConsumerWidget {
-  const _Conversacion({required this.carga, required this.alCancelar});
+  const _Conversacion({required this.carga, required this.alCancelar, required this.alReanalizar, required this.alElegirCuenta});
 
   final Carga carga;
   final VoidCallback alCancelar;
+  final VoidCallback alReanalizar;
+  final ValueChanged<int> alElegirCuenta;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -284,7 +446,7 @@ class _Conversacion extends ConsumerWidget {
         _Burbuja(
           derecha: false,
           color: tema.colorScheme.surfaceContainerHighest,
-          child: _Respuesta(carga: c, alCancelar: alCancelar),
+          child: _Respuesta(carga: c, alCancelar: alCancelar, alReanalizar: alReanalizar, alElegirCuenta: alElegirCuenta),
         ),
       ]),
     );
@@ -315,10 +477,12 @@ class _Burbuja extends StatelessWidget {
 }
 
 class _Respuesta extends ConsumerWidget {
-  const _Respuesta({required this.carga, required this.alCancelar});
+  const _Respuesta({required this.carga, required this.alCancelar, required this.alReanalizar, required this.alElegirCuenta});
 
   final Carga carga;
   final VoidCallback alCancelar;
+  final VoidCallback alReanalizar;
+  final ValueChanged<int> alElegirCuenta;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -328,13 +492,43 @@ class _Respuesta extends ConsumerWidget {
 
     Widget estado;
     switch (c.estado) {
-      case 'analizando':
-        estado = Row(mainAxisSize: MainAxisSize.min, children: [
-          const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
-          const SizedBox(width: 10),
-          const Text('Analizando...'),
-          const SizedBox(width: 8),
-          TextButton(onPressed: alCancelar, child: const Text('Cancelar')),
+      case 'subiendo' || 'en_cola' || 'analizando':
+        // El análisis corre en el servidor: se puede cerrar la página y el resultado queda en «Revisar en espera» (y llega el aviso por Telegram)
+        final hechos = c.archivos.where((a) => !['recibido', 'analizando'].contains(a.estado)).length;
+        estado = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+            const SizedBox(width: 10),
+            Flexible(
+              child: Text(switch (c.estado) {
+                'subiendo' => 'Subiendo archivos: ${c.archivos.length} recibidos hasta ahora.',
+                'en_cola' => 'Todos recibidos. Esperando su turno para analizarse en el servidor...',
+                _ => 'Analizando en el servidor: $hechos de ${c.archivos.length} archivos.',
+              }),
+            ),
+            const SizedBox(width: 8),
+            TextButton(onPressed: alCancelar, child: const Text('Cancelar')),
+          ]),
+          if (c.estado != 'subiendo')
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text('Puedes cerrar la página: te aviso por Telegram y el resultado queda en «Revisar en espera».', style: tema.textTheme.bodySmall),
+            ),
+          // El estado de cada archivo
+          for (final a in c.archivos)
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                switch (a.estado) {
+                  'ok' => FaIcon(FontAwesomeIcons.circleCheck, size: 12, color: colorIngreso(context)),
+                  'recibido' => const FaIcon(FontAwesomeIcons.clock, size: 12),
+                  'analizando' => const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2)),
+                  _ => FaIcon(FontAwesomeIcons.circleExclamation, size: 12, color: tema.colorScheme.error),
+                },
+                const SizedBox(width: 6),
+                Flexible(child: Text('${a.nombre} · ${_etiquetaArchivo(a.estado)}', style: tema.textTheme.bodySmall)),
+              ]),
+            ),
         ]);
       case 'error':
         estado = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -379,12 +573,43 @@ class _Respuesta extends ConsumerWidget {
         ]);
     }
 
+    final pregunta = c.preguntaCuenta;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       estado,
-      for (final a in fallidos)
+      if (!c.analizando)
+        for (final a in fallidos)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text('${a.paso ?? 'analizar'} · ${a.nombre}: ${a.causa ?? 'no se pudo leer'}', style: TextStyle(color: tema.colorScheme.error, fontSize: 13)),
+          ),
+      // El texto de la carga no calzó con una sola cuenta: se elige UNA vez para toda la carga
+      if (pregunta != null && c.estado == 'en_espera')
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(
+              pregunta.estado == 'ambigua'
+                  ? '«${pregunta.texto}» calza con más de una cuenta. ¿De cuál son los movimientos que quedaron sin cuenta?'
+                  : 'No encontré ninguna cuenta que calce con «${pregunta.texto}». ¿De cuál son los movimientos que quedaron sin cuenta?',
+              style: tema.textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 6),
+            Wrap(spacing: 6, runSpacing: 6, children: [
+              for (final cuenta in pregunta.candidatos.isNotEmpty
+                  ? pregunta.candidatos
+                  : [for (final x in ref.watch(cuentasProvider).value ?? const <Cuenta>[]) (id: x.id, nombre: x.etiqueta)])
+                ActionChip(label: Text(cuenta.nombre), onPressed: () => alElegirCuenta(cuenta.id)),
+            ]),
+          ]),
+        ),
+      if (c.reanalizable && ['en_espera', 'terminada', 'error'].contains(c.estado))
         Padding(
           padding: const EdgeInsets.only(top: 6),
-          child: Text('${a.paso ?? 'analizar'} · ${a.nombre}: ${a.causa ?? 'no se pudo leer'}', style: TextStyle(color: tema.colorScheme.error, fontSize: 13)),
+          child: TextButton.icon(
+            onPressed: alReanalizar,
+            icon: const FaIcon(FontAwesomeIcons.rotateRight, size: 13),
+            label: const Text('Reanalizar'),
+          ),
         ),
       if (c.movimientos > 0 && c.estado != 'analizando' && c.estado != 'cancelada') _Movimientos(cargaId: c.id, cantidad: c.movimientos),
     ]);
@@ -449,6 +674,17 @@ class _MovimientosState extends ConsumerState<_Movimientos> {
     ]);
   }
 }
+
+String _etiquetaArchivo(String e) => switch (e) {
+      'recibido' => 'recibido, esperando su turno',
+      'analizando' => 'analizando',
+      'ok' => 'listo',
+      'repetido' => 'idéntico a otro de la carga',
+      'ya_importada' => 'idéntico a una cartola ya importada',
+      'escaneado' => 'escaneado, sin texto',
+      'no_reconocido' => 'formato desconocido',
+      _ => 'no se pudo leer',
+    };
 
 String _etiquetaEstado(String e) => switch (e) {
       'aceptado' => 'Aceptado',
