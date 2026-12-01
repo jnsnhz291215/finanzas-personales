@@ -5,7 +5,8 @@
  * Botones (prefijo ep): epr_<carga|0> revisar · epl_x más tarde · epo_x recordatorio sí/no · epa_<mov> aceptar · epd_<mov> descartar ·
  * epc_<mov> cambiar categoría · epk_<mov>_<cat> elegir categoría · epu_<mov> cambiar cuenta · epv_<mov>_<cuenta> elegir cuenta · epm_<mov> editar monto ·
  * ept_<carga> aceptar todos los que quedan sin dudas · epy_<mov> «sí, ya la pagué» · epn_<mov> «no, aún no» · epz_<mov> corregir cuántas van pagadas ·
- * epw_<mov>_<n> elegir cuántas · epq_<mov>_<cargo> elegir el cargo que paga la cartola.
+ * epw_<mov>_<n> elegir cuántas · epq_<mov>_<cargo> elegir el cargo que paga la cartola ·
+ * eps_<mov> saltar una cartola adelantada · epx_<mov> buscar su pago ahora.
  * Las preguntas llevan botones temporales (botonesTemporales.js): vencen a los 15 minutos y /pendientes las retoma.
  */
 
@@ -16,7 +17,7 @@ import { listarCategorias, listarCuentasConBanco } from '../gestion.js';
 import { obtenerCompra, fijarCuotasPagadas } from '../cuotas.js';
 import { fechaDMA, textoPreguntaSinVencer, nombreDeMes } from '../cartolaAdelantada.js';
 import {
-  cargasEnEspera, obtenerCarga, movimientosPendientes, obtenerEspera, editarEspera, aceptarEspera, descartarEspera, guardarDatosEspera, posponerHastaVencer, fijarEstadoCarga,
+  cargasEnEspera, obtenerCarga, movimientosPendientes, obtenerEspera, editarEspera, aceptarEspera, descartarEspera, guardarDatosEspera, posponerHastaVencer, fijarEstadoCarga, cerrarSiCompleta,
   guardarAviso, fijarRecordatorio, marcarRecordatorioEnviado, vencidosPorPreguntar, marcarRepreguntado, registrarAlTerminar, registrarCancelador
 } from '../cargas/cargas.js';
 
@@ -108,6 +109,13 @@ export function tecladoMovimiento(m, cargaId) {
   if (m.motivo_codigo === 'cuota_mp') {
     return [
       [{ text: 'Crear el pago por partes', callback_data: `epa_${m.id}` }, { text: 'Es un gasto', callback_data: `eph_${m.id}` }],
+      botonCerrar()
+    ];
+  }
+  if (m.motivo_codigo === 'cartola_adelantada') {
+    return [
+      [{ text: 'Sí, dejar para después', callback_data: `eps_${m.id}` }],
+      [{ text: 'No, buscar el pago ahora', callback_data: `epx_${m.id}` }],
       botonCerrar()
     ];
   }
@@ -423,6 +431,19 @@ export function crearCargasBot(ctx) {
         case 'q': {
           const r = await aceptarEspera(id, { movimientoPagoId: Number(b) });
           await resolver(chatId, messageId, r.ok ? 'Listo: lo marqué como pago de esa cartola.' : 'No pude ligarlo.');
+          break;
+        }
+        case 's': {
+          const r = await aceptarEspera(id);
+          const hasta = r.hasta ? r.hasta.split('-').reverse().join('-') : '';
+          await resolver(chatId, messageId, r.ok && hasta ? `Listo: la salto hasta el ${hasta}.` : (r.ok ? 'Ya estaba postergada.' : 'No pude postergarla.'));
+          break;
+        }
+        case 'x': {
+          const espera = await obtenerEspera(id);
+          const r = await (await import('../sincronizacion.js')).buscarPagoCartolaAhora(id);
+          if (espera?.carga_id) await cerrarSiCompleta(espera.carga_id);
+          await resolver(chatId, messageId, r.texto || 'No pude buscar el pago.');
           break;
         }
         case 'w': {

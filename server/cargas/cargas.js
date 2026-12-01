@@ -304,6 +304,12 @@ export async function aceptarEspera(id, { forzarCuota = false, cuotasFaltan = nu
   const m = await obtenerEspera(id);
   if (!m) return { ok: false, motivo: 'no_existe' };
   if (m.estado === 'aceptado' || m.estado === 'editado') return { ok: true, movimientoId: m.movimiento_id };
+  if (m.motivo_codigo === 'cartola_adelantada') {
+    const r = await (await import('../sincronizacion.js')).postergarCartolaAdelantada(id);
+    if (!r.ok) return r;
+    await cerrarSiCompleta(m.carga_id);
+    return { ok: true, postergada: true, hasta: r.hasta };
+  }
   if (m.motivo_codigo === 'pago_cartola') {
     const elegido = movimientoPagoId ?? (m.datos?.candidatos?.length === 1 ? m.datos.candidatos[0].id : null);
     if (!elegido) return { ok: false, motivo: 'elegir' };

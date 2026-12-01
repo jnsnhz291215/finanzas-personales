@@ -169,6 +169,15 @@ export async function migrarAhorros(q, motor) {
       creado ${motor === 'sqlite' ? 'INTEGER NOT NULL' : 'BIGINT NOT NULL'}
     )${engine}`
   );
+  await q(
+    `CREATE TABLE IF NOT EXISTS cartolas_postergadas (
+      archivo_id INTEGER PRIMARY KEY,
+      hasta ${motor === 'sqlite' ? 'TEXT' : 'VARCHAR(10)'} NOT NULL,
+      modo ${motor === 'sqlite' ? 'TEXT' : 'VARCHAR(12)'} NOT NULL,
+      sincronizacion_id INTEGER,
+      creado ${motor === 'sqlite' ? 'INTEGER NOT NULL' : 'BIGINT NOT NULL'}
+    )${engine}`
+  );
 }
 
 /** Tras un borrado total: las cuentas de Mercado Pago y los alias vuelven a crearse si faltan. */

@@ -37,6 +37,7 @@ export const TABLAS_A_BORRAR = [
   'calces_rechazados',   // pares que el usuario dijo que no son el mismo traspaso
   'preferencias',        // avisos ya enviados (por ejemplo, el recordatorio de captura)
   'sincronizaciones',    // informes de sincronizar (el detalle vive en la fila; no hay archivos propios)
+  'cartolas_postergadas', // cartola adelantada que se dejó para el mes de vencimiento
   'respaldos_ingreso',   // liquidaciones y comprobantes de ingreso (sus archivos van en el storage, que también se vacía)
   'movimientos_en_espera',
   'cargas',
