@@ -48,6 +48,14 @@ class Repositorio {
     await _api.post('/auth/salir');
   }
 
+  // Borrado total (el código llega por Telegram y es distinto al del login)
+  Future<void> solicitarBorrado() async {
+    await _api.post('/sistema/borrado/solicitar');
+  }
+
+  Future<Map<String, dynamic>> confirmarBorrado({required String codigo, required String confirmacion}) =>
+      _api.post('/sistema/borrado/confirmar', cuerpo: {'codigo': codigo, 'confirmacion': confirmacion});
+
   // Lectura
   Future<Resumen> resumen(String mes) async => Resumen.fromJson(await _api.get('/resumen', consulta: {'mes': mes}));
 

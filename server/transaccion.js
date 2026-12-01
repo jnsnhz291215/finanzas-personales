@@ -22,7 +22,8 @@ export async function enTransaccion(fn) {
     const db = await getConnection();
     const q = async (sql, params = []) => {
       const sentencia = db.prepare(sql);
-      if (/^\s*(SELECT|PRAGMA)/i.test(sql)) return { filas: sentencia.all(...params) };
+      // `reader` es true cuando la sentencia devuelve filas (un PRAGMA que asigna un valor, por ejemplo, no devuelve nada)
+      if (sentencia.reader) return { filas: sentencia.all(...params) };
       const r = sentencia.run(...params);
       return { insertId: Number(r.lastInsertRowid), cambios: r.changes };
     };

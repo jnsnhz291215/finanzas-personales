@@ -108,7 +108,7 @@ class _ContenidoResumen extends StatelessWidget {
               Text('Disponible para gastar: ${clp(plan['disponible'] as num)}', style: tema.textTheme.titleMedium),
               if (plan['disponiblePorDia'] != null) Text('Por día: ${clp(plan['disponiblePorDia'] as num)}'),
               if (plan['alertas'] is List)
-                for (final a in (plan['alertas'] as List)) Padding(padding: const EdgeInsets.only(top: 6), child: Text('$a', style: TextStyle(color: tema.colorScheme.error))),
+                for (final a in (plan['alertas'] as List)) _AlertaPlan(alerta: a),
             ]),
           ),
         ),
@@ -157,5 +157,40 @@ class _ContenidoResumen extends StatelessWidget {
           ),
       ],
     ]);
+  }
+}
+
+/// Una alerta del plan de ahorro: icono y color según el nivel (info, aviso, crítica) y solo el mensaje, nunca el objeto crudo.
+class _AlertaPlan extends StatelessWidget {
+  const _AlertaPlan({required this.alerta});
+
+  final Object? alerta;
+
+  @override
+  Widget build(BuildContext context) {
+    final tema = Theme.of(context);
+    final String nivel;
+    final String mensaje;
+    if (alerta is Map) {
+      final m = alerta as Map;
+      nivel = '${m['nivel'] ?? 'info'}';
+      mensaje = '${m['mensaje'] ?? ''}';
+    } else {
+      nivel = 'info';
+      mensaje = '${alerta ?? ''}';
+    }
+    if (mensaje.trim().isEmpty) return const SizedBox.shrink();
+    final (icono, color) = switch (nivel) {
+      'critica' => (FontAwesomeIcons.circleExclamation, tema.colorScheme.error),
+      'aviso' || 'advertencia' => (FontAwesomeIcons.triangleExclamation, const Color(0xFFB7791F)),
+      _ => (FontAwesomeIcons.circleInfo, tema.colorScheme.primary),
+    };
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(padding: const EdgeInsets.only(top: 3, right: 8), child: FaIcon(icono, size: 14, color: color)),
+        Expanded(child: Text(mensaje, style: TextStyle(color: color))),
+      ]),
+    );
   }
 }

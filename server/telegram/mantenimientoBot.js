@@ -82,6 +82,17 @@ export const TAREAS = [
     }
   },
   {
+    id: 'restaurar_respaldo',
+    etiqueta: 'Restaurar respaldo',
+    descripcion: 'Lista los 5 respaldos de borrado más recientes y restaura uno (reemplaza los datos de ahora). Pide confirmación y un código que llega por Telegram.',
+    confirmar: false,
+    // Flujo propio (borradoTotalBot.js): lista, confirmación y código; no pasa por ejecutar()
+    flujo: 'restaurar',
+    async ejecutar() {
+      return ['Esta tarea se hace con la lista de respaldos.'];
+    }
+  },
+  {
     id: 'flutter_version',
     etiqueta: 'Versión de Flutter',
     descripcion: 'Muestra la salida de «flutter --version» del servidor.',
@@ -219,6 +230,13 @@ export function crearMantenimiento(ctx) {
       return true;
     }
     await responderCallback(cb.id, {});
+
+    if (tipo === 't' && tarea.flujo === 'restaurar') {
+      registro(`[mantenimiento] ${quien(chatId)} abre "${tarea.id}"`);
+      await ctx.iniciarRestauracion?.(chatId, messageId);
+      return true;
+    }
+    if (tarea.flujo) return true;
 
     if (tipo === 't' && tarea.confirmar) {
       await editar(

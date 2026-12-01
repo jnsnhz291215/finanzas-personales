@@ -40,6 +40,7 @@ import { crearEstadoCuenta } from './estadoCuentaBot.js';
 import { crearResetCuenta } from './resetCuentaBot.js';
 import { crearBotonesTemporales } from './botonesTemporales.js';
 import { crearMantenimiento } from './mantenimientoBot.js';
+import { crearBorradoTotal } from './borradoTotalBot.js';
 import { instalarBufferErrores } from './bufferErrores.js';
 import { crearLimpiar } from './limpiarBot.js';
 import { crearCuotasGestion } from './cuotasGestionBot.js';
@@ -110,6 +111,8 @@ instalarBufferErrores();
 
 let sistema = null;
 let mantenimiento = null;
+// /borrartodo y la restauración de respaldos, con código por Telegram (borradoTotalBot.js); se crea al iniciar el bot
+let borradoTotal = null;
 let limpiar = null;
 let cuotasGestion = null;
 let deudas = null;
@@ -472,7 +475,12 @@ export async function iniciarBot() {
 
     sistema = crearSistema({ bot, enviar, editar, responderCallback, esc, esChatAutorizado, botonesTemporales });
     sistema.configurarComandos();
-    mantenimiento = crearMantenimiento({ bot, enviar, editar, responderCallback, esc, esChatAutorizado });
+    borradoTotal = crearBorradoTotal({ bot, enviar, editar, responderCallback, esc, esChatAutorizado, botonesTemporales, borrarMensaje });
+    borradoTotal.configurarComandos();
+    mantenimiento = crearMantenimiento({
+      bot, enviar, editar, responderCallback, esc, esChatAutorizado,
+      iniciarRestauracion: (chatId, messageId) => borradoTotal.iniciarRestauracion(chatId, messageId)
+    });
     mantenimiento.configurarComandos();
     limpiar = crearLimpiar({ bot, enviar, editar, responderCallback, esChatAutorizado });
     limpiar.configurarComandos();
@@ -863,6 +871,11 @@ function configurarManejadores() {
       return;
     }
 
+    // El código (y la frase) de /borrartodo o de la restauración de un respaldo: antes que cualquier otra interpretación del texto
+    if (msg.text && borradoTotal && await borradoTotal.manejarTexto(msg)) {
+      return;
+    }
+
     // "resetea la cuenta 8263", "borra enero de la 8263": borrar los datos de una cuenta o de un período (con confirmación)
     if (msg.text && !msg.reply_to_message && resetCuenta && await resetCuenta.manejarTexto(msg)) {
       return;
@@ -1048,6 +1061,11 @@ function configurarManejadores() {
 
     // Botones de /limpiar
     if (limpiar && await limpiar.manejarCallback(cb, chatId, data)) {
+      return;
+    }
+
+    // Botones de /borrartodo y de la restauración de respaldos
+    if (borradoTotal && await borradoTotal.manejarCallback(cb, chatId, data)) {
       return;
     }
 
@@ -3491,7 +3509,7 @@ async function cancelarTodo(chatId) {
       if (tx.messageId) await bot.editMessageReplyMarkup({ inline_keyboard: [] }, { chat_id: chatId, message_id: tx.messageId }).catch(() => {});
       flujos++;
     }
-    for (const modulo of [cuotas, cuotasGestion, deudas, editarCuenta, admin]) {
+    for (const modulo of [cuotas, cuotasGestion, deudas, editarCuenta, admin, borradoTotal]) {
       flujos += (await modulo?.cancelarFlujo?.(chatId)) ?? 0;
     }
 

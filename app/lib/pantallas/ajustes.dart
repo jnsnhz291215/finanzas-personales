@@ -6,6 +6,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import '../config.dart';
 import '../estado/proveedores.dart';
 import '../ui/widgets.dart';
+import 'borrado_total.dart';
 
 final _versionProvider = FutureProvider<String>((ref) async {
   final info = await PackageInfo.fromPlatform();
@@ -57,6 +58,30 @@ class PantallaAjustes extends ConsumerWidget {
             onPressed: () => _cerrarSesion(context, ref),
             icon: const FaIcon(FontAwesomeIcons.rightFromBracket, size: 16),
             label: const Text('Cerrar sesión'),
+          ),
+          const SizedBox(height: 24),
+          const TituloSeccion('Zona peligrosa'),
+          Card(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(color: Theme.of(context).colorScheme.error.withValues(alpha: 0.5)),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('Borra todos tus datos del servidor. Antes se hace un respaldo y pide un código que llega por Telegram.'),
+                const SizedBox(height: 12),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: Theme.of(context).colorScheme.error,
+                    foregroundColor: Theme.of(context).colorScheme.onError,
+                  ),
+                  onPressed: () => mostrarBorradoTotal(context),
+                  icon: const FaIcon(FontAwesomeIcons.trashCan, size: 16),
+                  label: const Text('Borrar todos los datos'),
+                ),
+              ]),
+            ),
           ),
           const SizedBox(height: 12),
           Text(

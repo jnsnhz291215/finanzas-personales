@@ -170,7 +170,7 @@ export async function contarDatos() {
 // Comandos externos (sin shell)
 // ---------------------------------------------------------------------------
 
-function ejecutar(programa, argumentos, { timeoutMs = 10 * 60 * 1000 } = {}) {
+export function ejecutar(programa, argumentos, { timeoutMs = 10 * 60 * 1000 } = {}) {
   return new Promise((resolve, reject) => {
     execFile(programa, argumentos, { timeout: timeoutMs, maxBuffer: 5 * 1024 * 1024, windowsHide: true }, (error) => {
       if (error) reject(Object.assign(new Error('falló un comando externo'), { codigo: error.code ?? 'EXEC' }));
@@ -190,7 +190,7 @@ function configMariaDB() {
 }
 
 /** Escribe el archivo de opciones (permisos 600), ejecuta `fn(ruta)` y lo borra siempre */
-async function conArchivoDeOpciones(fn) {
+export async function conArchivoDeOpciones(fn) {
   const ruta = path.join(os.tmpdir(), `fin-mysql-${crypto.randomBytes(8).toString('hex')}.cnf`);
   await fs.writeFile(ruta, contenidoOpcionesMysql(configMariaDB()), { mode: 0o600, flag: 'wx' });
   try {
@@ -201,7 +201,7 @@ async function conArchivoDeOpciones(fn) {
 }
 
 /** mysql con el volcado por stdin (spawn sin shell) */
-function importarVolcado(rutaOpciones, rutaVolcado) {
+export function importarVolcado(rutaOpciones, rutaVolcado) {
   return new Promise((resolve, reject) => {
     const hijo = spawn('mysql', [`--defaults-extra-file=${rutaOpciones}`, configMariaDB().database], { stdio: ['pipe', 'ignore', 'ignore'] });
     hijo.on('error', (error) => reject(Object.assign(new Error('mysql no se pudo ejecutar'), { codigo: error.code ?? 'SPAWN' })));
@@ -214,9 +214,9 @@ function importarVolcado(rutaOpciones, rutaVolcado) {
 // Respaldo
 // ---------------------------------------------------------------------------
 
-const NOMBRE_BD_SQLITE = 'finanzas.db';
-const NOMBRE_BD_MARIADB = 'finanzas.sql';
-const NOMBRE_STORAGE = 'storage.tar.gz';
+export const NOMBRE_BD_SQLITE = 'finanzas.db';
+export const NOMBRE_BD_MARIADB = 'finanzas.sql';
+export const NOMBRE_STORAGE = 'storage.tar.gz';
 
 export function carpetaRespaldos() {
   return path.join(rutaRaiz(), 'respaldos');
@@ -231,12 +231,12 @@ async function tamano(ruta) {
 }
 
 /**
- * Crea el respaldo: BD y storage en respaldos/<prefijo>-<fecha>/. Devuelve { ruta (relativa a
- * storage), absoluta }. Si algo falla, borra lo que alcanzó a crear y lanza.
+ * Crea el respaldo: BD y storage en respaldos/<prefijo>-<fecha>/ (o en respaldos/<nombre> si se da un nombre). Devuelve
+ * { ruta (relativa a storage), absoluta }. Si algo falla, borra lo que alcanzó a crear y lanza.
  */
-export async function crearRespaldo(prefijo = 'reset') {
+export async function crearRespaldo(prefijo = 'reset', { nombre: nombreDado = null } = {}) {
   const { getConnection, motorDB } = await dbModulo();
-  const nombre = nombreCarpetaRespaldo(prefijo);
+  const nombre = nombreDado ?? nombreCarpetaRespaldo(prefijo);
   const absoluta = path.join(carpetaRespaldos(), nombre);
   await fs.mkdir(absoluta, { recursive: true, mode: 0o700 });
 

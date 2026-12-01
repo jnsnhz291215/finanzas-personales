@@ -8,6 +8,7 @@ import cors from 'cors';
 import { middlewareRed, parsearRedes } from './red.js';
 import { responderError, manejarErrores } from './errores.js';
 import { exigirConfiguracion, exigirToken, crearRouterAuth } from './autenticacion.js';
+import { rutasSistema } from './sistema.js';
 import { rutasMovimientos, rutasResumen, rutasCategorias, rutasCuotas, rutasDeudas, rutasCuentas } from './recursos.js';
 
 /** Orígenes permitidos para CORS: APP_ORIGENES (separados por coma). Vacío = ningún origen de navegador (las apps nativas no usan CORS). */
@@ -53,6 +54,7 @@ export function crearRouterApi({ env = process.env, deps }) {
   protegido.use('/deudas', rutasDeudas());
   protegido.use('/categorias', rutasCategorias());
   protegido.use('/cuentas', rutasCuentas());
+  protegido.use('/sistema', rutasSistema(deps));
   router.use(protegido);
 
   router.use((req, res) => responderError(res, 404, 'ruta', 'Esa ruta no existe en /api/v1'));

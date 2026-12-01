@@ -57,6 +57,12 @@ class AuthNotifier extends Notifier<EstadoAuth> {
     state = EstadoAuth.sinSesion;
   }
 
+  /// Las sesiones ya se cerraron en el servidor (borrado total): solo se limpia la sesión local, sin llamar a la API.
+  Future<void> cerrarLocal() async {
+    await ref.read(tokenStoreProvider).borrar();
+    state = EstadoAuth.sinSesion;
+  }
+
   /// El refresco del token falló: la sesión local ya no sirve.
   void sesionPerdida() => state = EstadoAuth.sinSesion;
 }

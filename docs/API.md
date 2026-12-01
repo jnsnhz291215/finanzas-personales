@@ -275,3 +275,52 @@ curl -X POST http://192.168.0.10:3010/api/v1/deudas/1/abonos -H "Authorization: 
 ```
 
 Errores típicos: `404` si la deuda, la cuenta o la transferencia no existen, `409` si la deuda está cerrada o esa transferencia ya está abonada, `400` si falta `cuenta_id` con `crear_transferencia`.
+
+## Sistema: borrado total
+
+Borra **todos los datos** del sistema. Exige token y un código de confirmación que llega por Telegram, **distinto al del login**: 6 dígitos, vale 5 minutos, se usa una sola vez y se anula tras 5 intentos fallidos. También se puede lanzar desde Telegram con `/borrartodo`.
+
+Qué hace `borrarTodo()` (la misma función para la API y el bot), en este orden:
+
+1. **Respaldo completo** en `respaldos/borrado-AAAAMMDD-HHMMSS/` del storage (volcado de la base, copia de los archivos subidos y `contenido.json` con los conteos). Si falla, **no se borra nada** y el error dice el paso (`respaldo`) y la causa.
+2. **Borrado de la base en una transacción**: movimientos, cuentas y tarjetas, cuotas y sus grupos, deudas y abonos, gastos fijos, reglas, categorías, cartolas importadas y sus cargos, datos de transferencia, historial, chat y botones temporales. No toca el esquema ni la tabla de migraciones. Se conservan `usuario` (la credencial de la web antigua) y `plan_ahorro` (solo vuelve a sus valores por defecto).
+3. **Archivos subidos**: se vacía el storage salvo `respaldos/` y se recrean las carpetas base.
+4. **Sesiones de la app**: se cierran todas (incluida la que pidió el borrado).
+5. **Semillas**: se recrean las categorías base y el plan de ahorro, como en una instalación nueva.
+
+### `POST /api/v1/sistema/borrado/solicitar`
+
+Manda el código por Telegram (con un aviso claro de que es para borrar todo). Límite: 3 pedidos por hora (`429` con `Retry-After`).
+
+```json
+{ "ok": true, "expira_en_seg": 300, "mensaje": "Te mandé un código de 6 dígitos por Telegram. Es distinto al del login." }
+```
+
+### `POST /api/v1/sistema/borrado/confirmar`
+
+Cuerpo: `{ "codigo": "123456", "confirmacion": "BORRAR TODO" }` (la frase, exacta). Hace el borrado y responde el resumen. Errores: `400` frase distinta, `401` código incorrecto, vencido o ya usado, `409` ya hay un borrado en curso, `429` demasiados intentos (5 cada 15 minutos), `500` con `paso` `respaldo` (no se borró nada) o `borrado` (la transacción se deshizo).
+
+```json
+{
+  "ok": true,
+  "respaldo": { "ruta": "respaldos/borrado-20261201-113426", "tablas": { "movimientos": 120, "cuentas": 3 } },
+  "tablas": { "abonos": 4, "movimientos": 120, "cuentas": 3, "categorias": 12 },
+  "filas": 139,
+  "archivos": 18,
+  "archivosFallidos": 0,
+  "sesionesCerradas": 2,
+  "conservadas": ["usuario", "plan_ahorro"],
+  "noClasificadas": [],
+  "semillas": { "categorias": 11, "planAhorro": "valores por defecto" }
+}
+```
+
+Cada intento y su resultado quedan en el registro de errores del bot (`/mantenimiento` → Últimos errores) sin el código ni datos sensibles. Tras un borrado, la app vuelve al login.
+
+### Restaurar un respaldo
+
+No hay endpoint: se hace desde Telegram, `/mantenimiento` → **Restaurar respaldo**. Lista los 5 respaldos de borrado más recientes, pide confirmación y un código por Telegram, guarda antes un respaldo de lo actual (`respaldos/antes-de-restaurar-…`), restaura la base y los archivos y cierra las sesiones de la app.
+
+### Alertas del plan de ahorro
+
+En `GET /resumen`, `plan.alertas` es una lista de `{ "codigo", "nivel", "mensaje" }` con `nivel` `info`, `aviso` o `critica`. La app muestra solo el `mensaje`, con un icono según el nivel.
