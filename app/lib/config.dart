@@ -15,6 +15,9 @@ String get apiBase {
   return kIsWeb ? Uri.base.origin : '';
 }
 
+/// El commit de git con que se compiló esta app (`--dart-define=APP_COMMIT=...`, lo pone update.sh al compilar). Vacío si se compiló a mano sin definirlo.
+const String appCommit = String.fromEnvironment('APP_COMMIT');
+
 /// ¿Hay una URL de la API (definida o, en web, el mismo origen)?
 bool get apiConfigurada => apiBase.isNotEmpty;
 

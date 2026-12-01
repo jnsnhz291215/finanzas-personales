@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
-# Actualiza la app en el servidor de punta a punta con un solo comando: verifica el entorno, descarga
-# los cambios, instala dependencias si hace falta, inicia o reinicia PM2 (siempre) y comprueba que el
-# bot quedó en línea. Si algo falla, dice en qué paso y muestra los logs.
+# Actualiza la app en el servidor de punta a punta con un solo comando. Pasos, en orden y deteniéndose en el primer error:
+#   1. git pull en main (si falla, dice si fueron cambios locales, un conflicto o la red)
+#   2. npm ci solo si cambió package.json o package-lock.json
+#   3. compilar la app Flutter web con la misma función que «Compilar app» de /mantenimiento (server/compilarApp.js) y dejarla donde la sirve el servidor
+#   4. evitar la caché vieja (el servidor manda no-cache en index.html, flutter_service_worker.js y version.json; la versión de la app cambia en cada commit)
+#   5. reiniciar PM2 y comprobar que quedó online y que el bot arrancó
+#   6. esperar a que la API responda (máximo 60 s), comprobar la caché y mostrar las últimas líneas del log de PM2 (con las migraciones)
+#   7. resumen: commit anterior → nuevo, si se compiló la app, versión mostrada y si el servidor quedó arriba
+# Si un paso falla dice cuál, el comando y la causa.
 #
 # Uso:
 #   bash update.sh                  hace todo (a mano, desde una terminal; funciona desde cualquier carpeta)
-#   bash update.sh --sin-reinicio   verifica, descarga e instala, pero no toca PM2 (lo usa /update del bot,
-#                                   que antes de reiniciar manda la prueba del cambio y el resumen)
+#   bash update.sh --sin-reinicio   verifica, descarga e instala, pero no toca PM2 ni compila (lo usa /update del bot, que compila él mismo
+#                                   con la misma función y antes de reiniciar manda la prueba del cambio y el resumen)
 #   bash update.sh --solo-reiniciar pm2 startOrReload + pm2 save + comprobación (lo usa /update del bot al final;
 #                                   sirve también para el primer arranque)
 #
@@ -18,8 +24,17 @@
 set -Eeuo pipefail
 
 PASO="Inicio"
-falla() { echo "ERROR: $1"; exit 1; }
-trap 'echo "ERROR: falló el paso «$PASO» (línea $LINENO de update.sh). Revisa los mensajes de arriba."' ERR
+falla() { echo "ERROR en el paso «$PASO»: $1"; exit 1; }
+# Un fallo con el paso, el comando y la causa
+falla_paso() {
+  echo "ERROR en el paso «$PASO»"
+  echo "  Comando: $1"
+  echo "  Causa:   $2"
+  exit 1
+}
+trap 'echo "ERROR en el paso «$PASO»: falló el comando «$BASH_COMMAND» (línea $LINENO de update.sh). Revisa los mensajes de arriba."' ERR
+# Cada paso se imprime por nombre
+paso() { PASO="$2"; echo; echo "== Paso $1 de 7: $2 =="; }
 
 # 1. Siempre desde la carpeta del propio script (a mano o desde el bot, desde cualquier ruta)
 PASO="Ubicar la carpeta del script"
@@ -35,6 +50,9 @@ esac
 DEPS="no aplica"
 ANTERIOR=""
 NUEVO=""
+APP="sin compilar en esta fase"
+VERSION_APP=""
+API_ARRIBA="no se comprobó en esta fase"
 
 # ---------------------------------------------------------------------------
 # PM2
@@ -126,9 +144,17 @@ reiniciar_pm2() {
 }
 
 resumen() {
-  echo "== Resumen =="
-  echo "Hash:          ${NUEVO:0:7}${ANTERIOR:+ (antes ${ANTERIOR:0:7})}"
+  echo
+  echo "== Paso 7 de 7: Resumen =="
+  if [ -n "$ANTERIOR" ] && [ "$ANTERIOR" != "$NUEVO" ]; then
+    echo "Commit:        ${ANTERIOR:0:7} → ${NUEVO:0:7}"
+  else
+    echo "Commit:        ${NUEVO:0:7} (sin cambios)"
+  fi
   echo "Dependencias:  $DEPS"
+  echo "App Flutter:   $APP"
+  [ -z "$VERSION_APP" ] || echo "Versión app:   $VERSION_APP (commit ${NUEVO:0:7})"
+  echo "Servidor:      $API_ARRIBA"
   if [ -n "${EST_PM2:-}" ]; then
     echo "PM2:           $EST_PM2, reinicios $REIN_PM2"
     echo "$BOT"
@@ -216,6 +242,7 @@ fi
 PASO="Verificar el repositorio"
 RAMA="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" || falla "No pude leer la rama: ¿esto es un repositorio git?"
 [ "$RAMA" != "HEAD" ] || falla "El repositorio no está en ninguna rama (HEAD suelto)."
+[ "$RAMA" = "main" ] || falla "El repositorio está en la rama «$RAMA», no en main: cambia a main (git checkout main) y vuelve a correr."
 echo "[ok] rama $RAMA"
 
 # El remoto debe responder en 20 segundos (si existe `timeout`)
@@ -231,10 +258,33 @@ echo "[ok] repositorio remoto responde"
 # 3. Descargar los cambios
 # ---------------------------------------------------------------------------
 
-PASO="Descargar cambios (git pull)"
+# git pull --ff-only con el diagnóstico de por qué falló: cambios locales, conflicto o red
+hacer_pull() {
+  local locales salida estado causa
+  locales="$(git status --porcelain --untracked-files=no 2>/dev/null | head -5 | tr '\n' ';')"
+  if [ -n "$locales" ]; then
+    falla_paso "git pull --ff-only" "hay cambios locales sin guardar en el repositorio ($locales): guárdalos (git stash) o descártalos (git checkout -- .) y vuelve a correr"
+  fi
+  if salida="$(git pull --ff-only 2>&1)"; then
+    printf '%s\n' "$salida" | tail -8
+    return 0
+  fi
+  estado=$?
+  printf '%s\n' "$salida" | tail -15
+  case "$salida" in
+    *CONFLICT*|*"Not possible to fast-forward"*|*"divergent branches"*|*"diverged"*|*"would be overwritten"*)
+      causa="conflicto o historial divergente: el repositorio local tiene commits o cambios que no están en origin/main" ;;
+    *"Could not resolve host"*|*"unable to access"*|*"Connection"*|*"timed out"*|*"Permission denied"*|*"Could not read from remote"*|*"early EOF"*)
+      causa="sin red o sin acceso al repositorio remoto (revisa la conexión y la deploy key)" ;;
+    *)
+      causa="git devolvió el código $estado: $(printf '%s' "$salida" | tail -1)" ;;
+  esac
+  falla_paso "git pull --ff-only" "$causa"
+}
+
+paso 1 "Descargar cambios (git pull en main)"
 ANTERIOR="$(git rev-parse HEAD)"
-echo "== Descargando cambios =="
-git pull --ff-only || falla "git pull falló (revisa cambios locales o conflictos)."
+hacer_pull
 NUEVO="$(git rev-parse HEAD)"
 
 echo "hash anterior: ${ANTERIOR:0:7}"
@@ -244,7 +294,7 @@ echo "hash nuevo:    ${NUEVO:0:7}"
 # 4. Dependencias: si cambiaron package.json/package-lock.json o si falta node_modules
 # ---------------------------------------------------------------------------
 
-PASO="Instalar dependencias"
+paso 2 "Instalar dependencias (solo si cambió package.json o package-lock.json)"
 INSTALAR=""
 if [ ! -d node_modules ]; then
   INSTALAR="falta la carpeta node_modules"
@@ -258,9 +308,9 @@ fi
 if [ -n "$INSTALAR" ]; then
   echo "== Instalando dependencias ($INSTALAR) =="
   if [ -f package-lock.json ]; then
-    npm ci --omit=dev || falla "npm ci falló."
+    npm ci --omit=dev || falla_paso "npm ci --omit=dev" "npm ci falló (revisa los mensajes de arriba)"
   else
-    npm install --omit=dev || falla "npm install falló."
+    npm install --omit=dev || falla_paso "npm install --omit=dev" "npm install falló (revisa los mensajes de arriba)"
   fi
   DEPS="instaladas ($INSTALAR)"
   echo "[ok] dependencias instaladas"
@@ -287,10 +337,68 @@ if [ "$MODO" = "--sin-reinicio" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 6 y 7. Iniciar o reiniciar SIEMPRE (aunque no haya cambios) y comprobar
+# Paso 3. Compilar la app Flutter web (la misma función de «Compilar app» de /mantenimiento y de /update: server/compilarApp.js)
 # ---------------------------------------------------------------------------
 
+paso 3 "Compilar la app Flutter web"
+SALIDA_APP="$(mktemp)"
+trap 'rm -f "$SALIDA_APP" "${SALIDA_API:-}"' EXIT
+if ! node server/compilarAppCli.js 2>&1 | tee "$SALIDA_APP"; then
+  falla_paso "node server/compilarAppCli.js (flutter build web)" "no se pudo compilar la app: $(grep -v '^@@' "$SALIDA_APP" | tail -1)"
+fi
+RESULTADO_APP="$(grep '^@@' "$SALIDA_APP" | tail -1 | cut -c3-)"
+APP="$(printf '%s' "$RESULTADO_APP" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{const j=JSON.parse(d);console.log(j.compilada?`sí, compilada en ${j.segundos} s`:"no hizo falta (ya estaba al día con este commit)")}catch{console.log("no se pudo leer el resultado")}})')"
+echo "[ok] app: $APP"
+
+# ---------------------------------------------------------------------------
+# Paso 4. Evitar la caché vieja
+# ---------------------------------------------------------------------------
+
+paso 4 "Evitar la caché vieja del navegador"
+node --input-type=module -e "
+import { cacheDeArchivo } from './server/api/estaticos.js';
+for (const f of ['index.html', 'flutter_service_worker.js', 'version.json']) console.log('  ' + f + ': Cache-Control ' + cacheDeArchivo(f));
+" || falla_paso "node (server/api/estaticos.js)" "no pude leer la configuración de caché del servidor"
+echo "[ok] el servidor manda no-cache en esos tres archivos; la versión de la app lleva el commit y cambia en cada commit (se comprueba contra el servidor en marcha en el paso 6)"
+
+# ---------------------------------------------------------------------------
+# Paso 5. Reiniciar PM2 SIEMPRE (aunque no haya cambios) y comprobar
+# ---------------------------------------------------------------------------
+
+paso 5 "Reiniciar PM2"
 reiniciar_pm2
+
+# ---------------------------------------------------------------------------
+# Paso 6. Esperar a que la API responda y revisar los logs
+# ---------------------------------------------------------------------------
+
+paso 6 "Esperar a la API (máximo 60 s) y revisar el log de PM2"
+# Los puertos de la API (API_PORT): el que PM2 le dio al proceso, el del entorno, solo la línea API_PORT= del .env (sin leer nada más) y los de siempre (3011 y 3010)
+PUERTOS="$({ pm2 jlist 2>/dev/null || true; } | node -e '
+  let d = "";
+  process.stdin.on("data", c => { d += c; }).on("end", () => {
+    let lista = [];
+    try { lista = JSON.parse(d.slice(d.indexOf("["), d.lastIndexOf("]") + 1)); } catch {}
+    const p = lista.find(x => x.name === process.argv[1]);
+    console.log(p?.pm2_env?.API_PORT ?? "");
+  });' "$NOMBRE_PM2")"
+LINEA_PUERTO="$(grep -E '^[[:space:]]*API_PORT=' .env 2>/dev/null | tail -1 | tr -d '\r' | sed -E 's/^[^=]*=//; s/[^0-9].*$//' || true)"
+LISTA_PUERTOS="$(printf '%s\n' "$PUERTOS" "${API_PORT:-}" "$LINEA_PUERTO" 3011 3010 | grep -E '^[0-9]+$' | awk '!v[$0]++' | paste -sd, -)"
+SALIDA_API="$(mktemp)"
+if ! node server/verificarServidor.js --puertos "$LISTA_PUERTOS" --espera 60 2>&1 | tee "$SALIDA_API"; then
+  echo "== Últimas líneas del log de PM2 ($NOMBRE_PM2) =="
+  pm2 logs "$NOMBRE_PM2" --lines 40 --nostream 2>&1 || true
+  if grep -q 'no respondió' "$SALIDA_API"; then
+    falla_paso "node server/verificarServidor.js --puertos $LISTA_PUERTOS --espera 60" "la API no respondió en 60 s (mira el log de PM2 de arriba)"
+  fi
+  falla_paso "node server/verificarServidor.js" "el servidor responde, pero index.html, flutter_service_worker.js o version.json no están en no-cache (o la app no se sirve): $(grep -E 'MAL|HTTP' "$SALIDA_API" | head -3 | tr '\n' ';')"
+fi
+echo "== Últimas líneas del log de PM2 ($NOMBRE_PM2), con las migraciones =="
+pm2 logs "$NOMBRE_PM2" --lines 40 --nostream 2>&1 | tail -40 || true
+DATOS_API="$(grep '^@@' "$SALIDA_API" | tail -1 | cut -c3-)"
+campo_api() { printf '%s' "$DATOS_API" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{try{const v=JSON.parse(d)[process.argv[1]];console.log(v??"")}catch{console.log("")}})' "$1"; }
+VERSION_APP="$(campo_api version)"
+API_ARRIBA="sí (127.0.0.1:$(campo_api puerto), commit del servidor $(campo_api commitServidor))"
 
 # ---------------------------------------------------------------------------
 # 9. Resumen

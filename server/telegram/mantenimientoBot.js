@@ -76,7 +76,7 @@ export const TAREAS = [
     confirmar: true,
     async ejecutar() {
       const r = await compilarApp();
-      if (r.estado === 'compilada') return [`App compilada en ${r.segundos} s.`, 'La API ya la sirve desde su mismo origen.'];
+      if (r.estado === 'compilada') return [`App compilada en ${r.segundos} s${r.version ? ` (versión ${r.version}, commit ${r.commit ?? '?'})` : ''}.`, 'La API ya la sirve desde su mismo origen.'];
       if (r.estado === 'error') return [r.mensaje, ...(r.detalle ? ['', ...r.detalle.split('\n')] : [])];
       return [r.mensaje];
     }

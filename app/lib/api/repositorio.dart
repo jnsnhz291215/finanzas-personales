@@ -208,6 +208,13 @@ class Repositorio {
     );
   }
 
+  /// El commit con que arrancó el servidor (público: /salud). null si no lo informa.
+  Future<String?> commitDelServidor() async {
+    final j = await _api.get('/salud');
+    final c = j['commit'];
+    return c is String && c.isNotEmpty && c != 'desconocido' ? c : null;
+  }
+
   // Gastos fijos
   Future<GastosFijosMes> gastosFijos() async => GastosFijosMes.fromJson(await _api.get('/gastos-fijos'));
 

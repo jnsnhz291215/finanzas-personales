@@ -1101,7 +1101,18 @@ Solo para los chats de `TELEGRAM_ALLOWED_CHAT_IDS` y solo con `NODE_ENV=producti
      clave o con error, se muestran los títulos tal cual.
   6. Guarda en `tmp/reinicio.json` el hash esperado y reinicia como `/reboot`. Al volver, el mensaje "Listo, volví a estar en línea"
      incluye la versión y dice "Actualización confirmada" si coincide con el hash esperado, o "Algo no calzó" si no.
-  - **`update.sh`:** hace todo de punta a punta con un solo comando (`bash update.sh`, desde cualquier carpeta; `/update` lo usa en vez de
+  - **`update.sh` (siete pasos, cada uno impreso por nombre y deteniéndose en el primero que falle):** `bash update.sh` hace **todo** con un solo comando:
+    1. `git pull --ff-only` en `main` (si falla dice si fueron cambios locales, un conflicto o la red); 2. `npm ci` solo si cambió `package.json` o
+    `package-lock.json`; 3. **compila la app Flutter web** con la misma función que «Compilar app» de `/mantenimiento` y que `/update`
+    (`server/compilarApp.js`, vía `node server/compilarAppCli.js`; solo si la app compilada no es la del commit actual, y reemplaza `app/build/web` solo si termina
+    bien); 4. caché: el servidor manda `Cache-Control: no-cache` en `index.html`, `flutter_service_worker.js` y `version.json`, y cada compilación lleva el commit
+    (`--dart-define=APP_COMMIT`, `app/build/web/commit.txt`) y el número de commits (`--build-number`), así la versión «1.0.0+N» cambia en cada commit; 5. reinicia PM2 y
+    comprueba que quedó online y que el bot arrancó; 6. espera a que la API responda (máximo 60 s, en `API_PORT`: el de PM2, el del entorno, la línea `API_PORT=` del
+    `.env` —solo esa línea—, 3011 o 3010), comprueba esos tres archivos con una petición real e imprime las últimas líneas del log de PM2 con las migraciones; 7. resumen:
+    commit anterior → nuevo, si se compiló la app, versión mostrada y si el servidor quedó arriba. Si un paso falla dice cuál, el comando y la causa. En **Ajustes** de la app se ve
+    el commit con que se compiló la app y el del servidor; si no coinciden avisa «La app está desactualizada, recarga». `bash update.sh --sin-reinicio` (lo usa `/update`) hace
+    solo los pasos 1 y 2, y `/update` compila con la misma función cuando cambió `app/` o la app compilada no es la del commit actual. Detalle de la versión anterior:
+  - **Detalle de `update.sh`:** hace todo de punta a punta con un solo comando (`bash update.sh`, desde cualquier carpeta; `/update` lo usa en vez de
     hacer el pull y el npm por su cuenta). En orden, con `set -Eeuo pipefail` (si algo falla, dice en qué paso):
     1. Se ubica en la carpeta del propio script.
     2. Verifica `git`, `node`, `npm`, `pm2`, `tar` (y `mysqldump` y `mysql` con MariaDB) y que exista el `.env` en la raíz, sin leer su

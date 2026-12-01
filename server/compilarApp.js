@@ -5,6 +5,9 @@
  * Seguridad: solo se ejecutan `flutter pub get`, `flutter build web --release` y `flutter --version`, con argumentos fijos (execFile, nunca shell), con
  * el PATH de la carpeta de Flutter del servidor (por defecto /home/basalto/flutter/bin; se puede cambiar con APP_FLUTTER_BIN).
  *
+ * Versión: cada compilación lleva el commit corto de git (`--dart-define=APP_COMMIT`, que Ajustes muestra y compara con el del servidor) y el número de
+ * commits como número de compilación (`--build-number`, así «1.0.0+N» cambia en cada commit). El commit queda también en app/build/web/commit.txt.
+ *
  * Para no dejar la app rota, se compila en una carpeta temporal (app/build/web.tmp) y solo si todo salió bien reemplaza a app/build/web. Si algo
  * falla, queda la versión anterior. Un solo proceso a la vez.
  */
@@ -26,6 +29,47 @@ export const FLUTTER_BIN_POR_DEFECTO = '/home/basalto/flutter/bin';
 const TIMEOUT_PUB_GET_MS = 5 * 60 * 1000;
 export const TIMEOUT_BUILD_MS = 10 * 60 * 1000;
 const TIMEOUT_VERSION_MS = 60 * 1000;
+
+/** El commit corto (7) de HEAD y la cantidad de commits, con git y argumentos fijos. null si no se pudo leer. */
+function git(argumentos) {
+  return new Promise((resolver) => {
+    execFile('git', argumentos, { cwd: RAIZ_REPO, timeout: 15000 }, (error, salida) => resolver(error ? null : String(salida).trim()));
+  });
+}
+export const commitActual = async () => {
+  const c = await git(['rev-parse', '--short=7', 'HEAD']);
+  return c && /^[0-9a-f]{7,40}$/.test(c) ? c : null;
+};
+const cantidadDeCommits = async () => {
+  const n = await git(['rev-list', '--count', 'HEAD']);
+  return n && /^\d+$/.test(n) ? n : null;
+};
+
+/** El nombre de versión de pubspec.yaml (la parte antes del «+», por ejemplo 1.0.0) */
+async function nombreDeVersion() {
+  try {
+    const texto = await fs.readFile(path.join(CARPETA_APP, 'pubspec.yaml'), 'utf8');
+    return /^version:\s*([0-9]+(?:\.[0-9]+)*)/m.exec(texto)?.[1] ?? '1.0.0';
+  } catch {
+    return '1.0.0';
+  }
+}
+
+/** El commit con que se compiló la app que se está sirviendo (app/build/web/commit.txt), o null */
+export async function commitDeLaApp() {
+  try {
+    const c = (await fs.readFile(path.join(CARPETA_BUILD, 'commit.txt'), 'utf8')).trim();
+    return /^[0-9a-f]{7,40}$/.test(c) ? c : null;
+  } catch {
+    return null;
+  }
+}
+
+/** ¿La app compilada es la del commit actual? (si no hay build o no se puede leer el commit, no) */
+export async function buildAlDia() {
+  const [actual, compilado] = await Promise.all([commitActual(), commitDeLaApp()]);
+  return Boolean(actual && compilado && actual === compilado);
+}
 
 export const flutterBin = (env = process.env) => String(env.APP_FLUTTER_BIN ?? '').trim() || FLUTTER_BIN_POR_DEFECTO;
 
@@ -131,7 +175,14 @@ export async function compilarApp({ env = process.env } = {}) {
     const pub = await ejecutarFlutter(['pub', 'get'], { timeoutMs: TIMEOUT_PUB_GET_MS, env });
     if (!pub.ok) return fallo(pub, 'la app (flutter pub get)');
 
-    const build = await ejecutarFlutter(['build', 'web', '--release', '--output', CARPETA_TEMPORAL], { timeoutMs: TIMEOUT_BUILD_MS, env });
+    // La versión: el commit y el número de commits (cambian en cada commit, así que la app mostrada cambia en cada compilación)
+    const commit = await commitActual();
+    const numero = await cantidadDeCommits();
+    const argumentosBuild = ['build', 'web', '--release'];
+    if (numero) argumentosBuild.push(`--build-number=${numero}`);
+    if (commit) argumentosBuild.push(`--dart-define=APP_COMMIT=${commit}`);
+    argumentosBuild.push('--output', CARPETA_TEMPORAL);
+    const build = await ejecutarFlutter(argumentosBuild, { timeoutMs: TIMEOUT_BUILD_MS, env });
     if (!build.ok) {
       await quitar(CARPETA_TEMPORAL);
       return fallo(build, 'la app (flutter build web)');
@@ -140,6 +191,8 @@ export async function compilarApp({ env = process.env } = {}) {
       await quitar(CARPETA_TEMPORAL);
       return fallo({ ok: false, salida: 'la compilación terminó pero no dejó index.html', timeout: false }, 'la app (flutter build web)');
     }
+
+    if (commit) await fs.writeFile(path.join(CARPETA_TEMPORAL, 'commit.txt'), `${commit}\n`);
 
     // Reemplazo: lo anterior se guarda aparte y vuelve si el cambio falla
     await quitar(CARPETA_ANTERIOR);
@@ -153,7 +206,10 @@ export async function compilarApp({ env = process.env } = {}) {
       return { estado: 'error', paso: 'mover_archivo', causa: d.causa, mensaje: d.plano, detalle: '' };
     }
     await quitar(CARPETA_ANTERIOR);
-    return { estado: 'compilada', segundos: Math.round((Date.now() - inicio) / 1000) };
+    return {
+      estado: 'compilada', segundos: Math.round((Date.now() - inicio) / 1000), commit,
+      version: `${await nombreDeVersion()}${numero ? `+${numero}` : ''}`
+    };
   } catch (error) {
     await quitar(CARPETA_TEMPORAL).catch(() => {});
     const d = describirError(error, 'compilar_app', 'la app');

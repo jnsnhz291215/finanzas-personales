@@ -27,7 +27,7 @@ import { carpetaTmp } from '../storage.js';
 import { resumirCambios, geminiDisponible } from './gemini.js';
 import { puedeEnviarseAGemini } from './intenciones.js';
 import { elegirMotor } from '../motorDB.js';
-import { compilarApp, cambioEnApp, existeBuild } from '../compilarApp.js';
+import { compilarApp, cambioEnApp, existeBuild, buildAlDia } from '../compilarApp.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // server/telegram -> raíz del repositorio
@@ -500,7 +500,7 @@ export function crearSistema(ctx) {
     // o recargar el .env; no hay prueba del cambio ni resumen que mostrar
     if (nuevo === anterior) {
       await enviar(chatId, `Ya estaba al día (versión ${esc(anterior.slice(0, 7))}). Reinicio igual.`);
-      if (!(await existeBuild())) await compilarEnUpdate(chatId, progreso, 'faltaba app/build/web');
+      if (!(await buildAlDia())) await compilarEnUpdate(chatId, progreso, (await existeBuild()) ? 'la app no era la del commit actual' : 'faltaba app/build/web');
       return { reiniciar: true, esperado: nuevo, anterior, progreso, conScript, sinCambios: true };
     }
 
@@ -523,8 +523,8 @@ export function crearSistema(ctx) {
 
     // 5b. La app Flutter: se compila si cambió algo dentro de app/ o si falta app/build/web (antes de reiniciar PM2)
     const huboCambioEnApp = cambioEnApp(prueba.archivos);
-    if (huboCambioEnApp || !(await existeBuild())) {
-      await compilarEnUpdate(chatId, progreso, huboCambioEnApp ? 'cambió app/' : 'faltaba app/build/web');
+    if (huboCambioEnApp || !(await buildAlDia())) {
+      await compilarEnUpdate(chatId, progreso, huboCambioEnApp ? 'cambió app/' : (await existeBuild()) ? 'la app no era la del commit actual' : 'faltaba app/build/web');
     }
 
     // 6. Resumen de lo nuevo

@@ -16,6 +16,7 @@ import { rutasGastosFijos } from './gastosFijosApi.js';
 import { rutasRespaldosIngreso, rutasIngresos, rutasArchivosFirmados } from './respaldosIngresoApi.js';
 import { rutasAhorros } from './ahorrosApi.js';
 import { rutasSincronizar, rutasSincronizaciones } from './sincronizarApi.js';
+import { commitDelServidor } from '../versionServidor.js';
 
 /** Orígenes permitidos para CORS: APP_ORIGENES (separados por coma). Vacío = ningún origen de navegador (las apps nativas no usan CORS). */
 export function parsearOrigenes(valor) {
@@ -43,7 +44,7 @@ export function crearRouterApi({ env = process.env, deps }) {
   router.use(express.json({ limit: '100kb' }));
 
   // Estado de la API (sin datos): sirve para que la app compruebe que llega
-  router.get('/salud', (_req, res) => res.json({ ok: true, version: 'v1' }));
+  router.get('/salud', async (_req, res) => res.json({ ok: true, version: 'v1', commit: await commitDelServidor() }));
 
   // 3. Sin APP_JWT_SECRET la API responde 503 con un mensaje claro (el bot sigue funcionando)
   router.use(exigirConfiguracion(env));

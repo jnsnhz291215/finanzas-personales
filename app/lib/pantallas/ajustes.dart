@@ -14,6 +14,9 @@ final _versionProvider = FutureProvider<String>((ref) async {
   return info.buildNumber.isEmpty ? info.version : '${info.version}+${info.buildNumber}';
 });
 
+/// El commit del servidor, para compararlo con el de esta app.
+final _commitServidorProvider = FutureProvider.autoDispose<String?>((ref) => ref.watch(repositorioProvider).commitDelServidor());
+
 class PantallaAjustes extends ConsumerWidget {
   const PantallaAjustes({super.key});
 
@@ -35,6 +38,10 @@ class PantallaAjustes extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final version = ref.watch(_versionProvider);
+    final commitServidor = ref.watch(_commitServidorProvider);
+    final delServidor = commitServidor.value;
+    // La app y el servidor tienen que ser del mismo commit: si no, el navegador tiene guardada una versión vieja de la app
+    final desactualizada = delServidor != null && appCommit.isNotEmpty && !delServidor.startsWith(appCommit) && !appCommit.startsWith(delServidor);
     return Scaffold(
       appBar: appBarSeccion(context, 'Ajustes'),
       body: ContenidoCentrado(
@@ -46,6 +53,26 @@ class PantallaAjustes extends ConsumerWidget {
                 title: const Text('Versión de la app'),
                 subtitle: Text(version.when(data: (v) => v, loading: () => 'Leyendo...', error: (_, _) => 'No se pudo leer la versión')),
               ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const FaIcon(FontAwesomeIcons.codeCommit, size: 18),
+                title: const Text('Commit de la app'),
+                subtitle: Text(appCommit.isEmpty ? 'desconocido (compilada sin APP_COMMIT)' : appCommit),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const FaIcon(FontAwesomeIcons.codeBranch, size: 18),
+                title: const Text('Commit del servidor'),
+                subtitle: Text(commitServidor.when(data: (c) => c ?? 'desconocido', loading: () => 'Leyendo...', error: (_, _) => 'No se pudo leer')),
+              ),
+              if (desactualizada) ...[
+                const Divider(height: 1),
+                ListTile(
+                  leading: FaIcon(FontAwesomeIcons.triangleExclamation, size: 18, color: Theme.of(context).colorScheme.error),
+                  title: Text('La app está desactualizada, recarga', style: TextStyle(color: Theme.of(context).colorScheme.error, fontWeight: FontWeight.w700)),
+                  subtitle: const Text('Recarga la página (Ctrl+Shift+R o Cmd+Shift+R) para cargar la versión nueva.'),
+                ),
+              ],
               const Divider(height: 1),
               ListTile(
                 leading: const FaIcon(FontAwesomeIcons.server, size: 18),
