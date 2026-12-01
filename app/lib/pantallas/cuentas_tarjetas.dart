@@ -82,7 +82,7 @@ class _Origen extends ConsumerWidget {
             if (grupo.cuentas.isNotEmpty) const TituloSeccion('Cuentas'),
             for (final c in grupo.cuentas) _TarjetaCuenta(cuenta: c, datos: datos),
             if (grupo.sinCuenta.isNotEmpty) const TituloSeccion('Sin cuenta'),
-            for (final t in grupo.sinCuenta) Card(child: _FilaItem(item: t, datos: datos, mostrarVinculo: true)),
+            for (final t in grupo.sinCuenta) Card(child: _FilaItem(item: t, datos: datos)),
           ],
         ],
       ),
@@ -104,7 +104,7 @@ class _TarjetaCuenta extends StatelessWidget {
         for (final t in cuenta.tarjetas)
           Padding(
             padding: const EdgeInsets.only(left: 28),
-            child: Column(children: [const Divider(height: 1), _FilaItem(item: t, datos: datos)]),
+            child: Column(children: [const Divider(height: 1), _FilaItem(item: t, datos: datos, anidada: true)]),
           ),
       ]),
     );
@@ -134,13 +134,13 @@ List<String> _lineasDeCredito(CreditoInfo? c) {
 }
 
 class _FilaItem extends ConsumerWidget {
-  const _FilaItem({required this.item, required this.datos, this.mostrarVinculo = false});
+  const _FilaItem({required this.item, required this.datos, this.anidada = false});
 
   final CuentaItem item;
   final CuentasAgrupadas datos;
 
-  /// En «Sin cuenta» se aclara de qué cuenta es (si es de otro origen y por eso no está bajo ella).
-  final bool mostrarVinculo;
+  /// La tarjeta va bajo su cuenta: el grupo ya dice de cuál es y el cupo y el facturado van en el encabezado de la cuenta.
+  final bool anidada;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -148,16 +148,15 @@ class _FilaItem extends ConsumerWidget {
       etiquetaDeTipo(item.tipo),
       if (item.banco != null) item.banco!,
       if (item.titular != null) 'titular ${item.titular}',
-      if (mostrarVinculo && item.cuentaVinculadaNombre != null) 'vinculada a ${item.cuentaVinculadaNombre}',
     ].join(' · ');
     final sugerida = item.esTarjeta && item.cuentaVinculadaId == null && item.sugeridaCuentaId != null;
     // Una cuenta de crédito (o la tarjeta vinculada a una) muestra su cupo y sus saldos
-    final credito = _lineasDeCredito(item.credito);
+    final credito = anidada ? const <String>[] : _lineasDeCredito(item.credito);
 
     return Column(children: [
       ListTile(
         leading: FaIcon(
-          item.tipo == 'ahorro' ? FontAwesomeIcons.piggyBank : (item.esTarjeta ? FontAwesomeIcons.creditCard : FontAwesomeIcons.buildingColumns),
+          item.tipo == 'ahorro' ? FontAwesomeIcons.piggyBank : (item.esTarjeta || item.tipo == 'cuenta_credito' ? FontAwesomeIcons.creditCard : FontAwesomeIcons.buildingColumns),
           size: 18,
         ),
         title: Row(children: [

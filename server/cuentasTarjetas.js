@@ -249,12 +249,25 @@ export function agruparCuentas(filas) {
   for (const t of planas.filter(p => p.clase === 'tarjeta')) {
     const cuenta = t.cuenta_vinculada_id ? cuentasPorId.get(t.cuenta_vinculada_id) : null;
     if (cuenta && cuenta.origen === t.origen) cuenta.tarjetas.push(t);
-    else {
+    else if (cuenta && cuenta.tipo === 'cuenta_credito') {
+      // Una tarjeta vinculada a una cuenta de crédito de otro origen (una tarjeta manual con su cuenta de crédito automática) va agrupada bajo esa cuenta en SU pestaña,
+      // en la sección Cuentas: el encabezado es la cuenta de crédito y debajo la tarjeta. En la pestaña de la cuenta sigue mostrándose la cuenta, nombrando su tarjeta.
+      const grupo = agrupado[t.origen].cuentas;
+      let nodo = grupo.find(n => n.id === cuenta.id && n.grupo_de_tarjeta === true);
+      if (!nodo) {
+        const { tarjetas_de_otro_origen: _omitida, ...base } = cuenta;
+        nodo = { ...base, tarjetas: [], grupo_de_tarjeta: true };
+        grupo.push(nodo);
+      }
+      nodo.tarjetas.push(t);
+      (cuenta.tarjetas_de_otro_origen ??= []).push({ id: t.id, nombre: t.nombre, ultimos4: t.ultimos4, origen: t.origen });
+    } else {
       agrupado[t.origen].sin_cuenta.push(t);
-      // La tarjeta es de otro origen que su cuenta (una tarjeta manual con la cuenta de crédito automática): la cuenta la nombra aparte
       if (cuenta) (cuenta.tarjetas_de_otro_origen ??= []).push({ id: t.id, nombre: t.nombre, ultimos4: t.ultimos4, origen: t.origen });
     }
   }
+  // Las cuentas de crédito van después de las cuentas bancarias
+  for (const o of ORIGENES) agrupado[o].cuentas.sort((a, b) => Number(a.tipo === 'cuenta_credito') - Number(b.tipo === 'cuenta_credito'));
   return { cuentas: planas, agrupado };
 }
 
