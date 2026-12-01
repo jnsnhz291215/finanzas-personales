@@ -27,6 +27,7 @@ import { carpetaTmp } from '../storage.js';
 import { resumirCambios, geminiDisponible } from './gemini.js';
 import { puedeEnviarseAGemini } from './intenciones.js';
 import { elegirMotor } from '../motorDB.js';
+import { compilarApp, cambioEnApp, existeBuild } from '../compilarApp.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // server/telegram -> raíz del repositorio
@@ -424,6 +425,22 @@ export function crearSistema(ctx) {
   }
 
   /**
+   * Compila la app Flutter (web) para que la API la sirva. Nunca hace fallar el update: si Flutter no está instalado lo dice y sigue; si la
+   * compilación falla, avisa con el paso y la causa y la app queda con la versión anterior.
+   */
+  async function compilarEnUpdate(chatId, progreso, motivo) {
+    await progreso.paso('Compilando la app (puede tardar unos minutos)');
+    const r = await compilarApp();
+    if (r.estado === 'compilada') {
+      await enviar(chatId, `App compilada en ${r.segundos} s (${esc(motivo)}).`);
+    } else if (r.estado === 'sin_flutter' || r.estado === 'en_curso') {
+      await enviar(chatId, esc(r.mensaje));
+    } else {
+      await enviar(chatId, `${esc(r.mensaje)}${r.detalle ? `\n<pre>${esc(r.detalle)}</pre>` : ''}`);
+    }
+  }
+
+  /**
    * Ejecuta la actualización paso a paso, editando un solo mensaje. Cualquier fallo avisa y no
    * reinicia. Devuelve { reiniciar: true, esperado, anterior, progreso } si todo salió bien.
    */
@@ -483,6 +500,7 @@ export function crearSistema(ctx) {
     // o recargar el .env; no hay prueba del cambio ni resumen que mostrar
     if (nuevo === anterior) {
       await enviar(chatId, `Ya estaba al día (versión ${esc(anterior.slice(0, 7))}). Reinicio igual.`);
+      if (!(await existeBuild())) await compilarEnUpdate(chatId, progreso, 'faltaba app/build/web');
       return { reiniciar: true, esperado: nuevo, anterior, progreso, conScript, sinCambios: true };
     }
 
@@ -501,6 +519,12 @@ export function crearSistema(ctx) {
           detalle ? `<pre>${esc(detalle)}</pre>` : null
         );
       }
+    }
+
+    // 5b. La app Flutter: se compila si cambió algo dentro de app/ o si falta app/build/web (antes de reiniciar PM2)
+    const huboCambioEnApp = cambioEnApp(prueba.archivos);
+    if (huboCambioEnApp || !(await existeBuild())) {
+      await compilarEnUpdate(chatId, progreso, huboCambioEnApp ? 'cambió app/' : 'faltaba app/build/web');
     }
 
     // 6. Resumen de lo nuevo

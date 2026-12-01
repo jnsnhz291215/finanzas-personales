@@ -109,6 +109,7 @@ const FRASES = {
   vincular: (o, c) => `No pude vincular ${o}: ${c}.`,
   leer: (o, c) => `No pude leer ${o}: ${c}.`,
   ocr: (o, c) => `No pude leer el texto de ${o} con el OCR: ${c}.`,
+  compilar_app: (o, c) => `No pude compilar ${o}: ${c}. Dejo la versión anterior de la app.`,
   mantenimiento: (o, c) => `No pude ejecutar ${o}: ${c}.`,
   gemini: (o, c) => `No pude consultar a Gemini para ${o}: ${c}. Sigo solo con las reglas locales.`
 };

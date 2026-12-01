@@ -4,6 +4,7 @@ import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api/api_error.dart';
+import '../api/modelos.dart';
 import '../estado/proveedores.dart';
 import '../formato.dart';
 import '../ui/widgets.dart';
@@ -20,10 +21,9 @@ class _EstadoFormulario extends ConsumerState<FormularioMovimiento> {
   final _clave = GlobalKey<FormState>();
   final _monto = TextEditingController();
   final _descripcion = TextEditingController();
-  final _cuentaManual = TextEditingController();
   String _tipo = 'cargo';
   int? _categoriaId; // null = automática (las reglas de siempre)
-  int? _cuentaId;
+  int? _cuentaId; // null = la cuenta predeterminada
   DateTime _fecha = DateTime.now();
   bool _guardando = false;
   ApiError? _error;
@@ -32,7 +32,6 @@ class _EstadoFormulario extends ConsumerState<FormularioMovimiento> {
   void dispose() {
     _monto.dispose();
     _descripcion.dispose();
-    _cuentaManual.dispose();
     super.dispose();
   }
 
@@ -47,16 +46,15 @@ class _EstadoFormulario extends ConsumerState<FormularioMovimiento> {
     if (f != null) setState(() => _fecha = f);
   }
 
-  Future<void> _guardar(bool hayCuentas) async {
-    if (!_clave.currentState!.validate()) return;
-    final cuentaId = hayCuentas ? _cuentaId : int.tryParse(_cuentaManual.text.trim());
+  Future<void> _guardar(int? cuentaId) async {
+    if (!_clave.currentState!.validate() || cuentaId == null) return;
     setState(() {
       _guardando = true;
       _error = null;
     });
     try {
       await ref.read(repositorioProvider).crearMovimiento(
-            cuentaId: cuentaId!,
+            cuentaId: cuentaId,
             monto: montoDeTexto(_monto.text)!,
             tipo: _tipo,
             descripcion: _descripcion.text.trim(),
@@ -75,8 +73,10 @@ class _EstadoFormulario extends ConsumerState<FormularioMovimiento> {
   Widget build(BuildContext context) {
     final categorias = ref.watch(categoriasProvider);
     final cuentas = ref.watch(cuentasProvider);
-    final lista = cuentas.value ?? const [];
-    final hayCuentas = lista.isNotEmpty;
+    final lista = cuentas.value ?? const <Cuenta>[];
+    // La cuenta elegida o, si no se eligió, la predeterminada (o la primera)
+    final defecto = lista.isEmpty ? null : lista.firstWhere((c) => c.predeterminada, orElse: () => lista.first);
+    final cuentaElegida = _cuentaId ?? defecto?.id;
 
     return AlertDialog(
       title: const Text('Nuevo movimiento'),
@@ -121,27 +121,20 @@ class _EstadoFormulario extends ConsumerState<FormularioMovimiento> {
                 onChanged: (v) => setState(() => _categoriaId = v),
               ),
               const SizedBox(height: 12),
-              if (hayCuentas)
+              if (cuentas.hasError)
+                ErrorBanner(error: ApiError.desde(cuentas.error!))
+              else if (cuentas.isLoading)
+                const LinearProgressIndicator()
+              else if (lista.isEmpty)
+                const Text('No tienes cuentas activas: crea una desde Telegram con /savecard.')
+              else
                 DropdownButtonFormField<int>(
-                  initialValue: _cuentaId,
+                  key: ValueKey(cuentaElegida),
+                  initialValue: cuentaElegida,
                   decoration: const InputDecoration(labelText: 'Cuenta'),
                   items: [for (final c in lista) DropdownMenuItem<int>(value: c.id, child: Text(c.etiqueta))],
                   onChanged: (v) => setState(() => _cuentaId = v),
                   validator: (v) => v == null ? 'Elige una cuenta' : null,
-                )
-              else
-                TextFormField(
-                  controller: _cuentaManual,
-                  keyboardType: TextInputType.number,
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                  decoration: InputDecoration(
-                    labelText: 'ID de la cuenta',
-                    helperMaxLines: 3,
-                    helperText: cuentas.isLoading
-                        ? 'Buscando tus cuentas...'
-                        : 'La API todavía no lista las cuentas: escribe el número de la cuenta (el que ves en Telegram).',
-                  ),
-                  validator: (v) => int.tryParse((v ?? '').trim()) == null ? 'Escribe el ID de la cuenta' : null,
                 ),
               const SizedBox(height: 12),
               OutlinedButton.icon(
@@ -157,7 +150,7 @@ class _EstadoFormulario extends ConsumerState<FormularioMovimiento> {
       actions: [
         TextButton(onPressed: _guardando ? null : () => Navigator.pop(context, false), child: const Text('Cancelar')),
         FilledButton(
-          onPressed: _guardando ? null : () => _guardar(hayCuentas),
+          onPressed: _guardando || cuentaElegida == null ? null : () => _guardar(cuentaElegida),
           child: _guardando ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Guardar'),
         ),
       ],

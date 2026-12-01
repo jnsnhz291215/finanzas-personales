@@ -7,7 +7,7 @@ List<Map<String, dynamic>> _lista(Object? v) =>
     v is List ? v.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList() : <Map<String, dynamic>>[];
 
 class Cuenta {
-  const Cuenta({required this.id, required this.nombre, this.tipo, this.banco, this.titular, this.ultimos4});
+  const Cuenta({required this.id, required this.nombre, this.tipo, this.banco, this.titular, this.ultimos4, this.predeterminada = false});
 
   final int id;
   final String nombre;
@@ -18,6 +18,9 @@ class Cuenta {
   /// Una tarjeta se muestra solo con sus últimos 4 dígitos.
   final String? ultimos4;
 
+  /// La cuenta que se usa por defecto al registrar un gasto.
+  final bool predeterminada;
+
   factory Cuenta.fromJson(Map<String, dynamic> j) => Cuenta(
         id: _int(j['id']),
         nombre: _txt(j['nombre']) ?? 'Cuenta',
@@ -25,6 +28,7 @@ class Cuenta {
         banco: _txt(j['banco']),
         titular: _txt(j['titular']),
         ultimos4: _txt(j['ultimos4']),
+        predeterminada: j['predeterminada'] == true,
       );
 
   String get etiqueta => ultimos4 == null ? nombre : '$nombre ····$ultimos4';

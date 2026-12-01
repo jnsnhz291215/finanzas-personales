@@ -167,6 +167,9 @@ class _EstadoFormularioAbono extends ConsumerState<_FormularioAbono> {
   final _monto = TextEditingController();
   final _movimiento = TextEditingController();
   DateTime _fecha = DateTime.now();
+  // Por defecto el abono crea también la transferencia (el gasto) y la liga, todo en una transacción
+  bool _crearTransferencia = true;
+  int? _cuentaId; // null = la cuenta predeterminada
   bool _guardando = false;
   ApiError? _error;
 
@@ -177,8 +180,9 @@ class _EstadoFormularioAbono extends ConsumerState<_FormularioAbono> {
     super.dispose();
   }
 
-  Future<void> _guardar() async {
+  Future<void> _guardar(int? cuentaId) async {
     if (!_clave.currentState!.validate()) return;
+    if (_crearTransferencia && cuentaId == null) return;
     setState(() {
       _guardando = true;
       _error = null;
@@ -188,6 +192,8 @@ class _EstadoFormularioAbono extends ConsumerState<_FormularioAbono> {
             widget.debes.id!,
             monto: montoDeTexto(_monto.text)!,
             fecha: _fecha,
+            crearTransferencia: _crearTransferencia,
+            cuentaId: cuentaId,
             movimientoId: int.tryParse(_movimiento.text.trim()),
           );
       if (mounted) Navigator.pop(context, true);
@@ -200,6 +206,12 @@ class _EstadoFormularioAbono extends ConsumerState<_FormularioAbono> {
 
   @override
   Widget build(BuildContext context) {
+    final cuentas = ref.watch(cuentasProvider);
+    final lista = cuentas.value ?? const <Cuenta>[];
+    final defecto = lista.isEmpty ? null : lista.firstWhere((c) => c.predeterminada, orElse: () => lista.first);
+    final cuentaElegida = _cuentaId ?? defecto?.id;
+    final faltaCuenta = _crearTransferencia && cuentaElegida == null;
+
     return AlertDialog(
       title: Text('Abono a ${widget.debes.persona}'),
       content: SizedBox(
@@ -232,17 +244,41 @@ class _EstadoFormularioAbono extends ConsumerState<_FormularioAbono> {
                 icon: const FaIcon(FontAwesomeIcons.calendarDays, size: 16),
                 label: Text('Fecha: ${fechaCLDe(_fecha)}'),
               ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _movimiento,
-                keyboardType: TextInputType.number,
-                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                decoration: const InputDecoration(
-                  labelText: 'ID de la transferencia (opcional)',
-                  helperMaxLines: 3,
-                  helperText: 'La transferencia es el gasto y el abono solo la vincula. Si ya la registraste en Movimientos, pon su ID; si no, el abono queda sin transferencia ligada.',
-                ),
+              const SizedBox(height: 8),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _crearTransferencia,
+                onChanged: (v) => setState(() => _crearTransferencia = v),
+                title: const Text('Registrar también la transferencia'),
+                subtitle: const Text('Crea el gasto y lo liga al abono. La transferencia es el gasto; el abono solo la vincula, así que no se cuenta doble.'),
               ),
+              if (_crearTransferencia) ...[
+                const SizedBox(height: 4),
+                if (cuentas.hasError)
+                  ErrorBanner(error: ApiError.desde(cuentas.error!))
+                else if (cuentas.isLoading)
+                  const LinearProgressIndicator()
+                else if (lista.isEmpty)
+                  const Text('No tienes cuentas activas: crea una desde Telegram con /savecard.')
+                else
+                  DropdownButtonFormField<int>(
+                    key: ValueKey(cuentaElegida),
+                    initialValue: cuentaElegida,
+                    decoration: const InputDecoration(labelText: 'Cuenta desde la que transferiste'),
+                    items: [for (final c in lista) DropdownMenuItem<int>(value: c.id, child: Text(c.etiqueta))],
+                    onChanged: (v) => setState(() => _cuentaId = v),
+                  ),
+              ] else
+                TextFormField(
+                  controller: _movimiento,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  decoration: const InputDecoration(
+                    labelText: 'ID de la transferencia (opcional)',
+                    helperMaxLines: 3,
+                    helperText: 'Si ya registraste la transferencia en Movimientos, pon su ID; si no, el abono queda sin transferencia ligada.',
+                  ),
+                ),
               if (_error != null) ...[const SizedBox(height: 16), ErrorBanner(error: _error!)],
             ]),
           ),
@@ -251,7 +287,7 @@ class _EstadoFormularioAbono extends ConsumerState<_FormularioAbono> {
       actions: [
         TextButton(onPressed: _guardando ? null : () => Navigator.pop(context, false), child: const Text('Cancelar')),
         FilledButton(
-          onPressed: _guardando ? null : _guardar,
+          onPressed: _guardando || faltaCuenta ? null : () => _guardar(cuentaElegida),
           child: _guardando ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Registrar'),
         ),
       ],

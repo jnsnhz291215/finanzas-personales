@@ -16,6 +16,7 @@
 import { botonCerrar } from './cerrar.js';
 import { describirError } from './errores.js';
 import { ultimasLineasDeError } from './bufferErrores.js';
+import { compilarApp, versionFlutter } from '../compilarApp.js';
 
 /** Lista cerrada de tareas permitidas */
 export const TAREAS = [
@@ -66,6 +67,28 @@ export const TAREAS = [
         largo += l.length + 1;
       }
       return [`Fuente: ${origen}. Últimas ${salida.length} líneas:`, '', ...salida];
+    }
+  },
+  {
+    id: 'app_compilar',
+    etiqueta: 'Compilar app',
+    descripcion: 'Compila la app Flutter (web) y reemplaza app/build/web solo si termina bien; si falla queda la versión anterior. Puede tardar varios minutos.',
+    confirmar: true,
+    async ejecutar() {
+      const r = await compilarApp();
+      if (r.estado === 'compilada') return [`App compilada en ${r.segundos} s.`, 'La API ya la sirve desde su mismo origen.'];
+      if (r.estado === 'error') return [r.mensaje, ...(r.detalle ? ['', ...r.detalle.split('\n')] : [])];
+      return [r.mensaje];
+    }
+  },
+  {
+    id: 'flutter_version',
+    etiqueta: 'Versión de Flutter',
+    descripcion: 'Muestra la salida de «flutter --version» del servidor.',
+    confirmar: false,
+    async ejecutar() {
+      const r = await versionFlutter();
+      return r.ok ? r.lineas : [r.mensaje];
     }
   }
   // Próximas tareas fijas: simular migrar-storage, estado de pm2 del proceso, últimas líneas del log propio sin secretos...

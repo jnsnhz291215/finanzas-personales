@@ -11,9 +11,14 @@
  * movimientos, así que /plan y los gastos no cuentan dos veces.
  */
 
+import { insertarMovimiento } from './movimientosDominio.js';
+import { enTransaccion } from './transaccion.js';
+
 async function consulta() {
   return (await import('./db.js')).query;
 }
+
+const SQL_ABONO = 'INSERT INTO abonos (deuda_id, movimiento_id, monto, fecha, archivo) VALUES (?, ?, ?, ?, ?)';
 
 const sinTildes = (t) => String(t ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
 
@@ -95,11 +100,38 @@ export async function registrarAbono({ deudaId, movimientoId = null, monto, fech
     const [previos] = await query('SELECT id FROM abonos WHERE movimiento_id = ?', [movimientoId]);
     if (previos.length > 0) return { ok: false, error: 'Esa transferencia ya está abonada a una deuda' };
   }
-  const [r] = await query(
-    'INSERT INTO abonos (deuda_id, movimiento_id, monto, fecha, archivo) VALUES (?, ?, ?, ?, ?)',
-    [deudaId, movimientoId, valor, fecha, archivo]
-  );
+  const [r] = await query(SQL_ABONO, [deudaId, movimientoId, valor, fecha, archivo]);
   return { ok: true, id: Number(r.insertId) };
+}
+
+/**
+ * Un abono con su transferencia: crea el movimiento de gasto (una transferencia a un tercero, con la misma función de alta del bot) y lo liga al abono,
+ * todo en una transacción: o se guardan los dos o no se guarda ninguno. Devuelve { ok, movimientoId, abonoId } o { ok: false, error, estado }.
+ * `categoriaId`: la categoría que ya resolvió quien llama (las reglas de autocategorización).
+ */
+export async function registrarAbonoConTransferencia({ deuda, cuentaId, monto, fecha, categoriaId = null }) {
+  const valor = Math.round(Number(monto));
+  if (!Number.isFinite(valor) || valor <= 0) return { ok: false, error: 'El abono debe ser mayor que 0', estado: 400 };
+  try {
+    return await enTransaccion(async (q) => {
+      const { filas: cuentas } = await q('SELECT id FROM cuentas WHERE id = ? AND activa = 1', [cuentaId]);
+      if (cuentas.length === 0) return { ok: false, error: 'La cuenta no existe o no está activa', estado: 404 };
+      const movimientoId = await insertarMovimiento({
+        cuenta_id: cuentaId,
+        fecha,
+        descripcion: `Transferencia a ${deuda.acreedor} (abono a deuda)`,
+        monto: valor,
+        tipo: 'cargo',
+        tipo_movimiento: 'transferencia_terceros',
+        categoria_id: categoriaId
+      }, q);
+      const abono = await q(SQL_ABONO, [deuda.id, movimientoId, valor, fecha, null]);
+      return { ok: true, movimientoId, abonoId: abono.insertId };
+    });
+  } catch (error) {
+    // Lo que falle dentro de la transacción ya se deshizo entero
+    throw Object.assign(error, { paso: 'abonos', objeto: 'el abono con su transferencia' });
+  }
 }
 
 export async function listarAbonos(deudaId) {

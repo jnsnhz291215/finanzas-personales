@@ -14,6 +14,21 @@ Es un servidor Express aparte de la web antigua y **está apagado por defecto**.
 | `APP_ORIGENES` | Orígenes de navegador permitidos por CORS (coma). Vacío = ninguno. |
 | `APP_REDES_PERMITIDAS` | Redes (CIDR, coma) desde las que se acepta. Por defecto `192.168.0.0/24`, `100.64.0.0/10` (Tailscale), localhost y el IPv6 de Tailscale. |
 
+## La app web, bajo el mismo origen
+
+El mismo servidor sirve la app Flutter ya compilada (`app/build/web`) en `/`, junto a la API: la app web usa su propio origen como `API_BASE`, así que no necesita CORS.
+En producción llega por Tailscale (`tailscale serve` publica el puerto de la API con HTTPS en un dominio `*.ts.net`), por ejemplo
+`https://basaltodebian.<tu-tailnet>.ts.net/`. Reglas:
+
+- Los archivos estáticos pasan por **la misma restricción de red** que `/api/v1` (red local, Tailscale o localhost, y nunca `cf-connecting-ip`). Ojo: `tailscale serve`
+  llega al servidor desde `127.0.0.1`, que es una red permitida; por eso importa que ningún proxy público (como el túnel de Cloudflare) apunte a este puerto: aunque lo
+  hiciera, el header `cf-connecting-ip` lo rechaza.
+- Las rutas de la app (`/movimientos`, `/cuotas`...) caen en `index.html`; `/api/` nunca. Un archivo con extensión que no existe responde 404.
+- Caché: `index.html`, `flutter_service_worker.js` y `manifest.json` (y `flutter_bootstrap.js`, `version.json`) nunca se guardan; un archivo con hash en el nombre se guarda
+  un año; el resto se revalida con ETag.
+- Si `app/build/web` no existe, `/` responde una página que dice «La app aún no está compilada, usa /update» (HTTP 503) y la API sigue funcionando.
+- La compilación la hace el servidor: ver «Compilar la app en el servidor» en `app/README.md`.
+
 ## Seguridad
 
 - **Red.** Todo `/api/v1` solo acepta conexiones cuya IP de socket esté en `APP_REDES_PERMITIDAS` (no se confía en `X-Forwarded-For`). Cualquier request con el header `cf-connecting-ip` (el túnel de Cloudflare) se rechaza siempre. Los rechazos quedan en el log (IP enmascarada, sin datos sensibles):
@@ -186,6 +201,20 @@ Primero lo que te deben (`te_deben`: préstamos que hiciste) y después lo que d
 }
 ```
 
+### `GET /api/v1/cuentas`
+
+Las cuentas activas: id, nombre, tipo y, solo si es una tarjeta, sus últimos 4 dígitos. `predeterminada` es la cuenta que se usa por defecto al registrar un gasto.
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" http://192.168.0.10:3010/api/v1/cuentas
+```
+```json
+{ "cuentas": [
+  { "id": 2, "nombre": "Cuenta RUT", "tipo": "cuenta_vista", "ultimos4": null, "predeterminada": false },
+  { "id": 1, "nombre": "Visa Valeska", "tipo": "tarjeta_credito", "ultimos4": "8263", "predeterminada": false }
+] }
+```
+
 ### `GET /api/v1/categorias`
 
 ```json
@@ -229,4 +258,20 @@ curl -X POST http://192.168.0.10:3010/api/v1/deudas/1/abonos -H "Authorization: 
 }
 ```
 
-Errores típicos: `404` si la deuda o la transferencia no existen, `409` si la deuda está cerrada o esa transferencia ya está abonada.
+**Con la transferencia incluida.** Con `"crear_transferencia": true` (y `cuenta_id`, más `fecha` si no es hoy) la API crea ella misma el movimiento de gasto
+—una transferencia a un tercero, con la misma función de alta del bot y las reglas de categoría— y lo liga al abono con `movimiento_id`, **todo en una transacción**: o se
+guardan los dos o no se guarda ninguno. No se puede combinar con `movimiento_id`.
+
+```bash
+curl -X POST http://192.168.0.10:3010/api/v1/deudas/1/abonos -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{ "monto": 50000, "fecha": "2026-11-20", "crear_transferencia": true, "cuenta_id": 1 }'
+```
+```json
+{
+  "abono": { "id": 1, "monto": 50000, "fecha": "2026-11-20", "movimiento_id": 14 },
+  "movimiento": { "id": 14, "fecha": "2026-11-20", "descripcion": "Transferencia a Mamá (abono a deuda)", "monto": 50000, "tipo": "cargo", "tipo_movimiento": "transferencia_terceros", "cuenta": { "id": 1, "nombre": "Visa Valeska", "ultimos4": "8263" } },
+  "deuda": { "tipo": "deuda_libre", "id": 1, "persona": "Mamá", "monto_total": 300000, "abonado": 50000, "pendiente": 250000, "activa": true }
+}
+```
+
+Errores típicos: `404` si la deuda, la cuenta o la transferencia no existen, `409` si la deuda está cerrada o esa transferencia ya está abonada, `400` si falta `cuenta_id` con `crear_transferencia`.

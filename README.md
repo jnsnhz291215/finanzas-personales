@@ -949,6 +949,7 @@ acepta la red local (`192.168.0.0/24`), Tailscale (`100.64.0.0/10`) y localhost 
 cualquier request con `cf-connecting-ip` (el túnel de Cloudflare). El login es sin contraseña: la app pide un código de 6 dígitos, llega por el bot solo al
 chat autorizado y se canjea por un access token (15 min) y un refresh token (30 días, guardado hasheado en `sesiones_app`); `/sesiones` en Telegram lista y
 cierra las sesiones. Sin `APP_JWT_SECRET` la API responde 503 y el bot sigue. Endpoints, ejemplos y variables: [docs/API.md](docs/API.md).
+La misma API sirve la app Flutter ya compilada (`app/build/web`) bajo el mismo origen: `/update` la compila cuando cambia `app/` y `/mantenimiento` tiene *Compilar app* y *Versión de Flutter* (ver [app/README.md](app/README.md)).
 
 ### Una sola decisión por compra, contador a mano y /cancelar
 

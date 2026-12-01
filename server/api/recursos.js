@@ -10,7 +10,7 @@
 
 import express from 'express';
 import { ruta, errorDeSolicitud } from './errores.js';
-import { enmascararTexto, cuentaPublica } from './mascara.js';
+import { enmascararTexto, cuentaPublica, ultimos4De } from './mascara.js';
 import { fechaHoySantiago } from '../telegram/fechas.js';
 import { totalesDelMes, rangoDelMes } from '../resumenMes.js';
 import { gastosDelMes, listarCategorias, categoriaPorReglas } from '../gestion.js';
@@ -21,7 +21,7 @@ import { resolverTipos, requiereDestino } from '../tiposMovimiento.js';
 import { listarCompras, pagosRealesPorCompra, listarGrupos } from '../cuotas.js';
 import { detalleCompra, nombreDeCompra } from '../telegram/cuotas.js';
 import { resumenDeudas } from '../deudas.js';
-import { listarDeudas, obtenerDeuda, listarAbonos, registrarAbono } from '../deudasLibres.js';
+import { listarDeudas, obtenerDeuda, listarAbonos, registrarAbono, registrarAbonoConTransferencia } from '../deudasLibres.js';
 
 async function consulta() {
   return (await import('../db.js')).query;
@@ -233,6 +233,29 @@ function rutasResumen() {
 }
 
 // ---------------------------------------------------------------------------
+// Cuentas
+// ---------------------------------------------------------------------------
+
+function rutasCuentas() {
+  const router = express.Router();
+  // Las cuentas activas: id, nombre, tipo y, si es una tarjeta, solo sus últimos 4 dígitos
+  router.get('/', ruta(async (_req, res) => {
+    const query = await consulta();
+    const [filas] = await query('SELECT id, nombre, tipo, ultimos4, predeterminada FROM cuentas WHERE activa = 1 ORDER BY nombre');
+    res.json({
+      cuentas: filas.map(c => ({
+        id: Number(c.id),
+        nombre: enmascararTexto(c.nombre),
+        tipo: c.tipo,
+        ultimos4: String(c.tipo).startsWith('tarjeta') ? ultimos4De(c.ultimos4) : null,
+        predeterminada: Number(c.predeterminada) === 1
+      }))
+    });
+  }));
+  return router;
+}
+
+// ---------------------------------------------------------------------------
 // Categorías
 // ---------------------------------------------------------------------------
 
@@ -365,6 +388,24 @@ function rutasDeudas() {
     const fecha = b.fecha === undefined ? fechaHoySantiago() : b.fecha;
     if (!fechaValida(fecha)) throw errorDeSolicitud('deudas', 'fecha debe ser AAAA-MM-DD');
 
+    // crear_transferencia: true crea también el movimiento de gasto (con la misma función de alta del bot) y lo liga, todo en una transacción
+    if (b.crear_transferencia === true) {
+      if (b.movimiento_id !== undefined && b.movimiento_id !== null) {
+        throw errorDeSolicitud('deudas', 'Usa crear_transferencia o movimiento_id, no los dos');
+      }
+      const cuentaId = enteroPositivo(b.cuenta_id, 'deudas', 'cuenta_id (crear_transferencia la exige)');
+      const descripcion = `Transferencia a ${deuda.acreedor} (abono a deuda)`;
+      const categoriaId = (await categoriaPorReglas(descripcion))?.id ?? null;
+      const r = await registrarAbonoConTransferencia({ deuda, cuentaId, monto, fecha, categoriaId });
+      if (!r.ok) throw errorDeSolicitud('deudas', r.error, r.estado ?? 400);
+      res.status(201).json({
+        abono: { id: r.abonoId, monto, fecha, movimiento_id: r.movimientoId },
+        movimiento: await movimientoPorId(r.movimientoId),
+        deuda: deudaPublica(await obtenerDeuda(id))
+      });
+      return;
+    }
+
     let movimientoId = null;
     if (b.movimiento_id !== undefined && b.movimiento_id !== null) {
       movimientoId = enteroPositivo(b.movimiento_id, 'deudas', 'movimiento_id');
@@ -380,4 +421,4 @@ function rutasDeudas() {
   return router;
 }
 
-export { rutasMovimientos, rutasResumen, rutasCategorias, rutasCuotas, rutasDeudas };
+export { rutasMovimientos, rutasResumen, rutasCategorias, rutasCuotas, rutasDeudas, rutasCuentas };

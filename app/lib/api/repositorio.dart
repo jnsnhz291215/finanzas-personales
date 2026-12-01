@@ -102,23 +102,29 @@ class Repositorio {
     await _api.delete('/movimientos/$id');
   }
 
-  Future<void> registrarAbono(int deudaId, {required num monto, DateTime? fecha, int? movimientoId}) async {
+  /// Registra un abono. Con [crearTransferencia] la API crea también el movimiento de gasto en [cuentaId] y lo liga al abono (todo en una
+  /// transacción); si no, se puede ligar a una transferencia ya registrada con [movimientoId].
+  Future<void> registrarAbono(
+    int deudaId, {
+    required num monto,
+    DateTime? fecha,
+    bool crearTransferencia = false,
+    int? cuentaId,
+    int? movimientoId,
+  }) async {
     await _api.post('/deudas/$deudaId/abonos', cuerpo: {
       'monto': monto,
       if (fecha != null) 'fecha': fechaApi(fecha),
-      'movimiento_id': ?movimientoId,
+      if (crearTransferencia) 'crear_transferencia': true,
+      if (crearTransferencia) 'cuenta_id': cuentaId,
+      if (!crearTransferencia) 'movimiento_id': ?movimientoId,
     });
   }
 
-  /// La API no tiene un endpoint de cuentas: las cuentas que se pueden elegir al crear un movimiento son las que ya aparecen en los movimientos
-  /// recientes (hasta 100). Ver app/README.md (dudas).
-  Future<List<Cuenta>> cuentasConocidas() async {
-    final pagina = await movimientos(pagina: 1, porPagina: 100);
-    final vistas = <int, Cuenta>{};
-    for (final m in pagina.movimientos) {
-      final c = m.cuenta;
-      if (c != null) vistas[c.id] = c;
-    }
-    return vistas.values.toList()..sort((a, b) => a.nombre.compareTo(b.nombre));
+  /// Las cuentas activas (GET /cuentas): id, nombre, tipo y, si es una tarjeta, solo sus últimos 4 dígitos.
+  Future<List<Cuenta>> cuentas() async {
+    final j = await _api.get('/cuentas');
+    final lista = j['cuentas'];
+    return lista is List ? lista.whereType<Map>().map((e) => Cuenta.fromJson(Map<String, dynamic>.from(e))).toList() : <Cuenta>[];
   }
 }

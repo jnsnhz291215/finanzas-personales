@@ -17,12 +17,32 @@ App de Finanzas para web (PWA instalable), y lista para compilar a Android, macO
 
 ## Configuración: `API_BASE`
 
-La dirección de la API se pasa al correr o compilar con `--dart-define=API_BASE=...` (la URL del servidor, **sin** `/api/v1`). No hay valor por defecto: si falta,
-la app muestra una pantalla que dice que no está configurada.
+La dirección de la API se pasa al correr o compilar con `--dart-define=API_BASE=...` (la URL del servidor, **sin** `/api/v1`).
+
+- **Web:** si no se define, la app usa el **mismo origen** desde el que se cargó (`Uri.base.origin`). Es lo que pasa en producción: el servidor sirve la app y la API juntas
+  (ver más abajo), así que no hay nada que configurar ni CORS. Solo en desarrollo (`flutter run`) hace falta `API_BASE`, porque la app se sirve desde otro puerto.
+- **Android, macOS y Windows:** no hay valor por defecto; si falta, la app muestra una pantalla que dice que no está configurada. Para el servidor de producción, la URL de
+  Tailscale (por ejemplo `https://basaltodebian.<tu-tailnet>.ts.net`).
 
 ```bash
 --dart-define=API_BASE=http://192.168.0.10:3010
 ```
+
+## En producción: el servidor compila y sirve la app
+
+El servidor compila la app web y la sirve bajo el mismo origen que la API. Se entra por la URL de Tailscale que publica `tailscale serve` (HTTPS, dominio `*.ts.net`), por
+ejemplo `https://basaltodebian.<tu-tailnet>.ts.net/`; solo se llega desde la red local o Tailscale.
+
+### Compilar la app en el servidor
+
+- **Con `/update`** (Telegram): después del pull y antes de reiniciar PM2, si cambió algo dentro de `app/` desde el commit anterior (o si falta `app/build/web`), ejecuta
+  `flutter pub get` y `flutter build web --release` dentro de `app/`, con el `PATH` de `/home/basalto/flutter/bin` (se puede cambiar con `APP_FLUTTER_BIN`). Compila en una carpeta
+  temporal (`app/build/web.tmp`) y **solo si termina bien** reemplaza `app/build/web`, así una compilación fallida nunca deja la app rota. Timeout de 10 minutos. Si falla, `/update`
+  avisa el paso y la causa y deja la versión anterior; si Flutter no está instalado, salta la compilación y lo informa, sin fallar el update.
+- **A mano**, desde Telegram con `/mantenimiento`: **Compilar app** (fuerza la compilación, con confirmación) y **Versión de Flutter** (muestra `flutter --version`).
+- Para compilar sin Telegram, en el servidor: `cd app && flutter build web --release` (sin `--dart-define`: en web usa el mismo origen).
+
+La API sirve `app/build/web` en `/` con fallback a `index.html` para las rutas de la app, sin caché para `index.html`, `flutter_service_worker.js` y `manifest.json` (ver `../docs/API.md`).
 
 ## Desarrollo
 
@@ -73,9 +93,6 @@ lib/
 
 Lo que a la app le falta del backend (no se implementó aquí):
 
-- **No hay `GET /cuentas`.** El formulario de movimientos arma la lista de cuentas con las que ya aparecen en los últimos 100 movimientos; si no hay ninguna, pide el ID
-  de la cuenta a mano.
 - **No se puede deshacer una eliminación desde la API** (el historial existe, pero el deshacer solo se hace desde Telegram); por eso la app avisa antes de borrar.
 - **No hay endpoints para crear deudas, renombrar o agrupar cuotas ni cerrar deudas**: esas acciones siguen siendo de Telegram.
-- **`POST /deudas/:id/abonos` no crea la transferencia**: la app pide el ID de un movimiento ya registrado para ligarlo (opcional).
-- **La API no lista cuentas ni movimientos de cuotas**, así que no se puede mostrar el detalle de pagos de cada compra.
+- **La API no lista los pagos de cada compra en cuotas**, así que no se puede mostrar su detalle.
