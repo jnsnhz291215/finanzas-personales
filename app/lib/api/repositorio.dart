@@ -52,12 +52,13 @@ class Repositorio {
   }
 
   // Borrado total (el código llega por Telegram y es distinto al del login)
-  Future<void> solicitarBorrado() async {
-    await _api.post('/sistema/borrado/solicitar');
+  /// `tipo`: 'todo' (por defecto), 'movimientos' (solo los movimientos) o 'datos' (todo salvo cuentas y tarjetas).
+  Future<void> solicitarBorrado({String tipo = 'todo'}) async {
+    await _api.post('/sistema/borrado/solicitar', cuerpo: {'tipo': tipo});
   }
 
-  Future<Map<String, dynamic>> confirmarBorrado({required String codigo, required String confirmacion}) =>
-      _api.post('/sistema/borrado/confirmar', cuerpo: {'codigo': codigo, 'confirmacion': confirmacion});
+  Future<Map<String, dynamic>> confirmarBorrado({required String codigo, required String confirmacion, String tipo = 'todo'}) =>
+      _api.post('/sistema/borrado/confirmar', cuerpo: {'codigo': codigo, 'confirmacion': confirmacion, 'tipo': tipo});
 
   // Lectura
   Future<Resumen> resumen(String mes) async => Resumen.fromJson(await _api.get('/resumen', consulta: {'mes': mes}));
@@ -184,6 +185,25 @@ class Repositorio {
   /// Fija el ingreso base del plan de ahorro con el último sueldo.
   Future<void> usarUltimoSueldo() async {
     await _api.post('/ingresos/usar-ultimo-sueldo');
+  }
+
+  // Revisión en tabla de lo que está en espera (la misma de /pendientes en Telegram)
+  Future<List<ItemEnEspera>> enEspera() async {
+    final j = await _api.get('/cargas/en-espera');
+    final lista = j['items'];
+    return lista is List ? lista.whereType<Map>().map((e) => ItemEnEspera.fromJson(Map<String, dynamic>.from(e))).toList() : <ItemEnEspera>[];
+  }
+
+  /// Una acción sobre varios movimientos en espera: 'aceptar' | 'descartar' | 'categoria' | 'cuenta'. Devuelve cuántos se procesaron y cuántos se omitieron.
+  Future<({int procesados, int omitidos})> accionEnEspera(String accion, List<int> ids, {int? categoriaId, int? cuentaId, bool recordar = false}) async {
+    final j = await _api.post('/cargas/en-espera/accion', cuerpo: {
+      'accion': accion,
+      'ids': ids,
+      'categoria_id': ?categoriaId,
+      'cuenta_id': ?cuentaId,
+      if (recordar) 'recordar': true,
+    });
+    return (procesados: (j['procesados'] as num?)?.toInt() ?? 0, omitidos: j['omitidos'] is List ? (j['omitidos'] as List).length : 0);
   }
 
   // Cargas

@@ -38,10 +38,30 @@ export function glosaNormalizada(texto) {
     .trim();
 }
 
+/** La glosa para mostrar un grupo: la descripción sin los números sueltos (de cuota, fecha o folio), con sus tildes y mayúsculas */
+export function glosaVisible(texto) {
+  const limpia = String(texto ?? '')
+    .replace(/\b(?:cuota|cta\.?)\s*\d{1,2}\s*(?:de|\/)\s*\d{1,2}\b/gi, ' ')
+    .replace(/(^|\s)[\d$.,:*#/\-]+(?=\s|$)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return limpia || String(texto ?? '').trim();
+}
+
 /** Un nombre legible para la compra: la glosa original sin el número de cuota, en minúsculas con la primera en mayúscula */
 export function nombreDeCompraDesdeGlosa(texto) {
   const g = glosaNormalizada(texto);
   return g ? g[0].toUpperCase() + g.slice(1) : 'Compra en cuotas';
+}
+
+/**
+ * El texto fijo de una glosa para una regla de categoría: la parte más larga de la descripción sin números ni símbolos, en minúsculas y con sus tildes (las
+ * reglas buscan ese texto dentro de la descripción en minúsculas). null si no hay una parte de al menos 4 letras.
+ */
+export function fragmentoParaRegla(texto) {
+  const partes = String(texto ?? '').toLowerCase().split(/[\d$*#()\/\\|_]+/).map(p => p.replace(/\s+/g, ' ').replace(/^[\s.,;:\-]+|[\s.,;:\-]+$/g, ''));
+  const mejor = partes.sort((a, b) => b.length - a.length)[0] ?? '';
+  return mejor.length >= 4 ? mejor.slice(0, 80) : null;
 }
 
 /** ¿Es el mismo valor de cuota? Exacto o con una diferencia de hasta 1 % (los bancos redondean distinto) */

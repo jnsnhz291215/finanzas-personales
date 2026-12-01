@@ -139,6 +139,8 @@ curl -H "Authorization: Bearer $TOKEN" "http://192.168.0.10:3010/api/v1/resumen?
 
 `plan` es el resumen del plan de ahorro del mes (el mismo del bot), o `null` si no está configurado.
 
+Con una cuenta principal marcada, `ingresos` y `saldo` cuentan lo que entró en ella y en sus tarjetas de **débito** vinculadas (no en las de crédito).
+
 `deudas` trae, como dos datos separados, `debes` (la suma de los saldos de los pagos por partes —cuotas fijas, abonos libres y préstamos que debes—) y `te_deben` (lo que otros te deben): `"deudas": { "debes": 760000, "te_deben": 100000 }`.
 
 Con cuenta principal, `ingresos` y el `saldo` (ingresos menos gastos) cuentan solo lo que entra en ella. `otros_abonos` es lo que entró en el resto y `cuenta_principal` es `{ "id", "nombre" }`. Sin principal, el cálculo es el de siempre y `aviso_principal` dice «Marca tu cuenta principal para calcular tu saldo». Los traspasos no cuentan como ingreso. `ahorro` es `{ "saldo", "variacion", "rendimiento", "sin_datos" }`: si todavía no hay ancla, `sin_datos` es true y `saldo` es null (no es un cero). `plan.ahorroReal` y `plan.variacionAhorro` usan ese saldo.
@@ -445,6 +447,24 @@ La carga con sus movimientos en espera (solo lectura):
     "motivo": "Cartola sin vencer: pago no confirmado", "vence": "2026-12-10", "movimiento_id": null }] } }
 ```
 
+### `GET /api/v1/cargas/en-espera`
+
+Todo lo que está en espera en **todas** las cargas, en el orden de la revisión: primero los **grupos** más grandes (los movimientos con la misma glosa normalizada —sin números, fechas ni espacios extra—, la misma cuenta y el mismo sentido, de a dos o más), después las **dudas reales** (un monto, una fecha o una cuenta rara, un posible duplicado, o un flujo especial como un traspaso) y al final los sueltos (con categoría primero y sin categoría después).
+
+```json
+{ "items": [{ "grupo": true, "ids": [41, 44, 52], "n": 3, "total": 8565, "descripcion": "COMISION ADMINISTRACION MENSUAL", "fecha": "2026-08-10", "fecha_hasta": "2026-10-10",
+              "tipo": "cargo", "cuenta_id": 4, "cuenta": "Credito chile", "categoria_id": null, "categoria": null, "duda": false, "motivo": null, "cuota": null }],
+  "total_movimientos": 52 }
+```
+
+La app los muestra en una tabla (Carga → «Revisar en espera»); en Telegram es `/pendientes`. Los dos leen el mismo estado: **lo que se resuelve en uno no se vuelve a preguntar en el otro**.
+
+### `POST /api/v1/cargas/en-espera/accion`
+
+Una acción sobre varios movimientos: `{ "accion": "aceptar" | "descartar" | "categoria" | "cuenta", "ids": [41, 44, 52], "categoria_id": 3, "cuenta_id": 4, "recordar": true }`. Solo toca los que siguen pendientes; los que ya se resolvieron se omiten. `recordar` (con `categoria`) crea una **regla de categoría** (tabla `reglas_categoria`, la de siempre) con el texto fijo de la glosa, y las cargas siguientes la aplican solas. Responde `{ accion, procesados, omitidos: [{ id, razon }], reglas: [{ fragmento, categoria }] }`.
+
+**Aceptar todos los que quedan sin dudas** (Telegram): una categoría faltante o incierta **no** es una duda; esos movimientos se aceptan como «Sin categoría». Solo son dudas los montos, fechas o cuentas inciertos y los posibles duplicados. Al terminar dice cuántos aceptó y cuántos quedan, con la razón de cada uno. La revisión de Telegram ocurre en un solo mensaje que se edita con un contador («Revisión · 12 de 52»).
+
 ### `POST /api/v1/cargas/:id/cancelar`
 
 Detiene el análisis (o la revisión en Telegram, igual que `/cancelar`) y deja la carga `cancelada`, con lo que faltaba como `descartado`. `409` si ya estaba terminada o cancelada.
@@ -503,6 +523,14 @@ Cuerpo `{ "cuenta_id": 2 }`: vincula la tarjeta a esa cuenta (de cualquier orige
 
 Desvincula: la tarjeta queda sola, sin cuenta. Responde `{ "tarjeta": {...} }`.
 
+### Cartolas de tarjeta de crédito y de la cuenta principal
+
+- **Abonos y pagos de una tarjeta de crédito son `pago_tarjeta`, no ingresos**: en una cartola de tarjeta de crédito (Telegram o Carga) todo abono se guarda como `pago_tarjeta` y no cuenta en ingresos, saldo ni plan.
+- **La tarjeta correcta**: si existe una tarjeta (manual o automática, aunque esté desactivada) con los mismos últimos 4 que trae la cartola, se usa esa; no se crea otra.
+- **Compras en cuotas**: las que traen la cuota en la glosa (`01/06`, `CUOTA 3 DE 12`, `x/y`) o en la columna de cuotas se vuelven un **pago por partes** `cuota_fija` (descripción, valor de la cuota, total, cuota actual y tarjeta, en `compras_cuotas.cuenta_id`). La misma compra en varias cartolas es una sola fila que avanza; el movimiento queda ligado a ella (`compra_cuota_id`, `numero_cuota`). Si la cartola aún no vence, su cuota no cuenta como pagada.
+- **Cuenta principal**: sus tarjetas de **débito** vinculadas cuentan como esa cuenta (ingresos, saldo y plan). Una tarjeta de **crédito** vinculada no: sus compras son gastos y sus pagos, `pago_tarjeta`.
+- **Corrección de lo ya cargado** (idempotente, dice cuántas filas cambió): la tarea «Corregir datos de cartolas» de `/mantenimiento` y Sincronizar en modo aplicar pasan cada cartola a la tarjeta con sus últimos 4, reclasifican como `pago_tarjeta` los abonos de tarjetas de crédito que quedaron como ingreso y crean los pagos por partes de las cuotas.
+
 ## Ahorros
 
 Reservas de Mercado Pago. El tipo de cuenta es `ahorro` (distinto de `cuenta_ahorro`, que sigue siendo la cuenta de ahorro de un banco) y la institución va en `banco`. Si no existen, la migración crea «Mercado Pago (disponible)» (`cuenta_vista`) y «Ahorro Mercado Pago (xdelol)» (`ahorro`), con `historial_desde` `2026-08-13`. Antes de esa fecha el saldo es «sin datos», no cero.
@@ -549,6 +577,8 @@ Vuelve a leer las cartolas, las capturas de Mercado Pago y los respaldos guardad
 
 `revisar` (el modo por defecto) no cambia datos financieros: solo deja el informe. `aplicar` primero crea un respaldo como el del borrado total y después solo hace cambios reversibles: marca como duplicado el origen de menor calidad (cartola por encima de captura o texto), liga traspasos de alta confianza, recalcula contadores de cuotas que no superan el total, liga un abono con su única transferencia y, si la preferencia `pago_tarjeta_total` lo dice, marca la transferencia del total facturado como pago de esa tarjeta (no cuenta como gasto: las compras ya están en la cartola). La semilla es la tarjeta `8263` pagada desde la cuenta Falabella. Si el cargo tiene el monto exacto pero la glosa no parece una transferencia, o hay varios cargos de ese monto, queda una pregunta en `/pendientes` (Sí/No, o elegir uno o ninguno). Un No o Ninguno no se vuelve a proponer. Si el periodo o el vencimiento caen en un mes posterior al actual, no busca el pago: pregunta si saltarla hasta el primer día del mes de vencimiento. Sí la posterga y deshacer lo revierte. No busca el pago enseguida y no la marca pagada sin confirmación. Al releer un PDF, Sincronizar usa solo reglas locales: si no lo reconocen, el informe dice «no reconocido» con el archivo y la causa, y no llama a Gemini. La carga normal de archivos no cambia. Lo demás queda en espera para `/pendientes`. Cada cambio queda en `historial_cambios`.
 
+Además corrige los datos de cartolas ya cargadas (ver «Cartolas de tarjeta de crédito y de la cuenta principal»): en modo `aplicar` hace la corrección y en `revisar` solo la cuenta; sus cambios se pueden deshacer. Para decir a quién pertenece cada archivo del storage busca en `archivos_importados` (cartolas), `cargas` (archivos subidos por Carga), `capturas_ahorro`, `respaldos_ingreso`, `saldos_ahorro` y `movimientos` (`importado_de` y `archivo_respaldo`) y el informe lo dice cuando algo queda «sin registro».
+
 Una sola sincronización a la vez (`409` si ya hay otra). Corre en segundo plano.
 
 ### `POST /api/v1/sincronizar`
@@ -562,6 +592,10 @@ La lista trae fecha, modo, rango, estado y resumen. El detalle trae `problemas`:
 ### `POST /api/v1/sincronizaciones/:id/deshacer`
 
 Revierte lo aplicado (quita la marca de duplicado, desliga traspasos y abonos, devuelve contadores). No borra movimientos. `409` si no era una aplicada terminada o si ya estaba deshecha.
+
+### La app
+
+El botón **Sincronizar** solo pregunta «¿Sincronizar?» (Sí / No). Con Sí corre en modo `aplicar` sobre todo el historial (con el respaldo previo de siempre) y avisa, por ejemplo, «Sincronizado: 3 corregidos, 2 en Pendientes»; si quedaron cosas por revisar, el aviso trae **Ver** y abre el informe. La app ya no tiene Desde, Hasta ni el selector Revisar/Aplicar: el modo `revisar` con fechas queda en esta API y en `/sincronizar` de Telegram.
 
 ### Telegram
 
@@ -607,6 +641,15 @@ Cuerpo: `{ "codigo": "123456", "confirmacion": "BORRAR TODO" }` (la frase, exact
 ```
 
 Cada intento y su resultado quedan en el registro de errores del bot (`/mantenimiento` → Últimos errores) sin el código ni datos sensibles. Tras un borrado, la app vuelve al login.
+
+### Borrados parciales
+
+El mismo flujo (`solicitar` + `confirmar`, código de Telegram, respaldo previo; si el respaldo falla no se borra nada) con un campo `tipo` en el cuerpo de las dos llamadas: `"todo"` (por defecto), `"movimientos"` o `"datos"`. Cada tipo tiene su código y su frase de confirmación.
+
+- **`movimientos`** (frase `BORRAR MOVIMIENTOS`, Telegram `/borrarmovimientos`): borra `movimientos`, `movimientos_en_espera`, `calces_rechazados`, `cartolas_postergadas`, `sincronizaciones`, `mensajes_registro`, `historial_cambios` y la memoria de las cartolas ya importadas (`archivos_importados` y `cargos_cartola`, para poder subir de nuevo las mismas cartolas). Los traspasos viven en columnas de `movimientos` y se van con ellos. **Se conservan** los pagos por partes, las deudas, los ahorros, las cargas y los respaldos de ingreso; lo que apuntaba a un movimiento borrado (`abonos`, `respaldos_ingreso`, `movimientos_ahorro`) queda en `NULL` y los contadores de cuotas se recalculan (se descuentan los pagos borrados).
+- **`datos`** (frase `BORRAR DATOS`, Telegram `/borrardatos`): todo lo anterior y además `cargas` (con sus archivos), `compras_cuotas` y `grupos_cuotas`, `deudas`, `abonos`, `respaldos_ingreso` (con sus archivos) y los ahorros (`capturas_ahorro` con sus archivos, `saldos_ahorro`, `movimientos_ahorro` y `saldos_dia`). **Se conservan** las cuentas y tarjetas con sus vínculos, la cuenta principal, `alias_ahorro`, `preferencias` (incluida `pago_tarjeta_total`), las categorías, las reglas de categoría, los gastos fijos, los datos de transferencia y las sesiones.
+
+La respuesta de `confirmar` trae `tipo`, `filas`, `tablas` (las filas borradas por tabla), `archivos`, `referencias` (cuántas referencias quedaron en `NULL`), `cuotasRecalculadas`, `respaldo` y `conserva`. En la app están en Ajustes → Zona peligrosa; los parciales no cierran las sesiones.
 
 ### Restaurar un respaldo
 

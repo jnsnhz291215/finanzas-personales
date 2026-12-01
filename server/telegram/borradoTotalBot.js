@@ -7,11 +7,13 @@
  *   3. Código correcto: pide escribir BORRAR TODO. Hace el respaldo, borra y manda el resumen.
  *   La restauración sigue lo mismo pero sin la frase: elegir un respaldo de la lista, Continuar y escribir el código.
  *
- * Botones: bto_c (continuar el borrado) · rbk_<respaldo> (elegir respaldo) · rby_<respaldo> (continuar la restauración).
+ * También /borrarmovimientos (frase BORRAR MOVIMIENTOS) y /borrardatos (frase BORRAR DATOS), con el mismo flujo: respaldo, código y frase (borradoParcial.js).
+ * Botones: bto_c (continuar el borrado total) · bto_m / bto_d (continuar el parcial) · rbk_<respaldo> (elegir respaldo) · rby_<respaldo> (continuar la restauración).
  * Cada paso queda en el registro de errores (console.error -> bufferErrores) sin el código ni datos sensibles.
  */
 
 import { botonCerrar } from './cerrar.js';
+import { BORRADOS_PARCIALES, borrarParcial, fraseDeBorradoParcialCorrecta, lineasDeResumenParcial, describirFalloParcial, esTipoParcial } from '../borradoParcial.js';
 import { describirError } from './errores.js';
 import {
   borrarTodo, borradoEnCurso, describirFalloBorrado, fraseDeBorradoCorrecta, lineasDeResumen, contarTodo, esNombreRespaldoBorrado, FRASE_BORRADO, TABLAS_QUE_SE_CONSERVAN
@@ -62,6 +64,21 @@ export function crearBorradoTotal(ctx) {
   // Borrado total
   // -------------------------------------------------------------------------
 
+  /** Un borrado parcial: qué borra, qué conserva y el botón para seguir */
+  async function pedirBorradoParcial(chatId, tipo) {
+    registro(`/${tipo === 'movimientos' ? 'borrarmovimientos' : 'borrardatos'} abierto`);
+    const def = BORRADOS_PARCIALES[tipo];
+    await enviarConVencimiento(
+      chatId,
+      `<b>⚠ ${esc(def.titulo)}</b>\n` +
+        (tipo === 'movimientos'
+          ? 'Se borran los movimientos, los que esperan en /pendientes, los calces rechazados, las cartolas postergadas, las sincronizaciones y la memoria de las cartolas ya importadas (así se pueden subir de nuevo). '
+          : 'Se borra todo lo de los movimientos y además las cargas (con sus archivos), los pagos por partes, las deudas y abonos, los respaldos de ingreso y los ahorros. ') +
+        `\nSe conservan: ${esc(def.conserva)}.\nAntes se hace un respaldo completo (se restaura desde /mantenimiento). Para seguir te mando un código de 6 dígitos y tendrás que escribirlo aquí.`,
+      [[{ text: 'Continuar', callback_data: tipo === 'movimientos' ? 'bto_m' : 'bto_d' }, ...botonCerrar()]]
+    );
+  }
+
   async function pedirBorrado(chatId) {
     registro('/borrartodo abierto');
     let conteo = '';
@@ -106,6 +123,28 @@ export function crearBorradoTotal(ctx) {
     esperando.set(chatId, { accion, etapa: 'codigo', hasta: Date.now() + ESPERA_CODIGO_MS, mensajeId: messageId });
     registro(`código enviado (${accion.split(':')[0]})`);
     await editar('Te mandé un código de 6 dígitos. <b>Escríbelo aquí</b> (vale 5 minutos). Cualquier otra cosa cancela.', { chat_id: chatId, message_id: messageId });
+  }
+
+  async function ejecutarBorradoParcial(chatId, tipo) {
+    if (enProceso || borradoEnCurso()) {
+      await enviar(chatId, 'Ya hay un borrado en curso.');
+      return;
+    }
+    enProceso = true;
+    try {
+      await enviar(chatId, 'Haciendo el respaldo y borrando... (puede tardar un poco)');
+      const resumen = await borrarParcial(tipo, { origen: 'telegram' });
+      await enviar(
+        chatId,
+        `<b>Listo.</b>\n${lineasDeResumenParcial(resumen).map(l => esc(l)).join('\n')}\n\nSi te equivocaste, restaura el respaldo desde /mantenimiento → Restaurar respaldo.`
+      );
+    } catch (error) {
+      const d = describirFalloParcial(error);
+      registro(`borrado parcial fallido en el paso ${d.paso}`);
+      await enviar(chatId, `${esc(d.mensaje)}${d.paso === 'respaldo' ? '\nNo se borró nada.' : ''}`);
+    } finally {
+      enProceso = false;
+    }
   }
 
   async function ejecutarBorrado(chatId) {
@@ -227,10 +266,13 @@ export function crearBorradoTotal(ctx) {
         }
         return true;
       }
-      if (estado.accion === ACCION_BORRAR) {
+      const tipoBorrado = estado.accion === ACCION_BORRAR ? 'todo' : Object.entries(BORRADOS_PARCIALES).find(([, d]) => d.accion === estado.accion)?.[0];
+      if (tipoBorrado) {
         estado.etapa = 'frase';
+        estado.tipo = tipoBorrado;
         estado.hasta = Date.now() + ESPERA_FRASE_MS;
-        await enviar(chatId, `Código correcto. Para borrar todo escribe exactamente: <b>${FRASE_BORRADO}</b>\nCualquier otra cosa cancela (2 minutos).`);
+        const frase = tipoBorrado === 'todo' ? FRASE_BORRADO : BORRADOS_PARCIALES[tipoBorrado].frase;
+        await enviar(chatId, `Código correcto. Para confirmar escribe exactamente: <b>${frase}</b>\nCualquier otra cosa cancela (2 minutos).`);
         return true;
       }
       esperando.delete(chatId);
@@ -238,14 +280,17 @@ export function crearBorradoTotal(ctx) {
       return true;
     }
 
-    // etapa 'frase' (solo el borrado)
+    // etapa 'frase' (solo el borrado, total o parcial)
     esperando.delete(chatId);
-    if (!fraseDeBorradoCorrecta(texto)) {
+    const tipoFrase = estado.tipo ?? 'todo';
+    const correcta = tipoFrase === 'todo' ? fraseDeBorradoCorrecta(texto) : fraseDeBorradoParcialCorrecta(tipoFrase, texto);
+    if (!correcta) {
       registro('cancelado: la frase no coincide');
       await enviar(chatId, 'No coincide. Cancelé el borrado; no se tocó nada.');
       return true;
     }
-    await ejecutarBorrado(chatId);
+    if (esTipoParcial(tipoFrase)) await ejecutarBorradoParcial(chatId, tipoFrase);
+    else await ejecutarBorrado(chatId);
     return true;
   }
 
@@ -257,6 +302,11 @@ export function crearBorradoTotal(ctx) {
     await responderCallback(cb.id, {});
 
     if (tipo === 'bto') {
+      if (valor === 'm' || valor === 'd') {
+        const def = BORRADOS_PARCIALES[valor === 'm' ? 'movimientos' : 'datos'];
+        await mandarCodigo(chatId, messageId, def.accion, `Código para ${def.titulo}`, limiteSolicitudesBorrado);
+        return true;
+      }
       if (valor !== 'c') return true;
       await mandarCodigo(chatId, messageId, ACCION_BORRAR, 'Código para BORRAR TODOS LOS DATOS', limiteSolicitudesBorrado);
       return true;
@@ -298,6 +348,21 @@ export function crearBorradoTotal(ctx) {
   }
 
   function configurarComandos() {
+    for (const [comando, tipo] of [['borrarmovimientos', 'movimientos'], ['borrardatos', 'datos']]) {
+      bot.onText(new RegExp(`^\\/${comando}(?:@\\w+)?\\s*$`, 'i'), async (msg) => {
+        const chatId = msg.chat.id;
+        if (!esChatAutorizado(chatId)) {
+          await enviar(chatId, 'No estás autorizado para usar este bot.');
+          return;
+        }
+        try {
+          await pedirBorradoParcial(chatId, tipo);
+        } catch (error) {
+          await enviar(chatId, describirError(error, 'borrar_todo', 'los datos', { registrar: true }).usuario);
+        }
+      });
+    }
+
     bot.onText(/^\/borrartodo(?:@\w+)?\s*$/i, async (msg) => {
       const chatId = msg.chat.id;
       if (!esChatAutorizado(chatId)) {

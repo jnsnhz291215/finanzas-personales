@@ -968,3 +968,57 @@ class Sincronizacion {
         problemas: _lista(j['problemas']).map(ProblemaSync.fromJson).toList(),
       );
 }
+
+/// Un grupo (la misma glosa y cuenta) o un movimiento suelto de los que esperan revisión.
+class ItemEnEspera {
+  const ItemEnEspera({
+    required this.ids,
+    required this.n,
+    required this.total,
+    required this.descripcion,
+    required this.fecha,
+    required this.tipo,
+    required this.duda,
+    this.cuentaId,
+    this.cuenta,
+    this.categoriaId,
+    this.categoria,
+    this.motivo,
+    this.fechaHasta,
+  });
+
+  final List<int> ids;
+  final int n;
+  final num total;
+  final String descripcion;
+  final String fecha;
+  final String? fechaHasta;
+  final String tipo;
+  final int? cuentaId;
+  final String? cuenta;
+  final int? categoriaId;
+  final String? categoria;
+
+  /// ¿Hay una duda real (monto, fecha o cuenta incierta, posible duplicado)? La categoría faltante no es una duda.
+  final bool duda;
+  final String? motivo;
+
+  bool get esGrupo => n > 1;
+  String get clave => ids.join(',');
+
+  factory ItemEnEspera.fromJson(Map<String, dynamic> j) => ItemEnEspera(
+        ids: (j['ids'] is List ? (j['ids'] as List) : const []).map((e) => _int(e)).toList(),
+        n: _int(j['n']),
+        total: _num(j['total']),
+        descripcion: _txt(j['descripcion']) ?? '',
+        fecha: _txt(j['fecha']) ?? '',
+        fechaHasta: _txt(j['fecha_hasta']),
+        tipo: _txt(j['tipo']) ?? 'cargo',
+        cuentaId: j['cuenta_id'] == null ? null : _int(j['cuenta_id']),
+        cuenta: _txt(j['cuenta']),
+        categoriaId: j['categoria_id'] == null ? null : _int(j['categoria_id']),
+        categoria: _txt(j['categoria']),
+        duda: j['duda'] == true,
+        motivo: _txt(j['motivo']),
+      );
+}

@@ -264,8 +264,9 @@ export async function editarEspera(id, cambios) {
   const columnas = Object.keys(cambios).filter(k => COLUMNAS_EDITABLES[k]);
   if (columnas.length === 0) return obtenerEspera(id);
   const query = await consulta();
+  // Solo se edita lo que sigue pendiente: lo que ya se aceptó o descartó (aquí o en la app) no se toca
   await query(
-    `UPDATE movimientos_en_espera SET ${columnas.map(c => `${COLUMNAS_EDITABLES[c]} = ?`).join(', ')}, estado = 'pendiente' WHERE id = ?`,
+    `UPDATE movimientos_en_espera SET ${columnas.map(c => `${COLUMNAS_EDITABLES[c]} = ?`).join(', ')} WHERE id = ? AND estado = 'pendiente'`,
     [...columnas.map(c => cambios[c]), id]
   );
   return obtenerEspera(id);
@@ -287,6 +288,8 @@ export async function guardarDatosEspera(id, datos) {
 
 export async function descartarEspera(id) {
   const m = await obtenerEspera(id);
+  // Lo que ya se resolvió (en la app o en Telegram) no se vuelve a tocar
+  if (m && m.estado !== 'pendiente') return null;
   if (m && ['posible_traspaso', 'traspaso_sin_par'].includes(m.motivo_codigo)) {
     await (await import('../traspasos.js')).rechazarPregunta(m);
   }
@@ -306,6 +309,7 @@ export async function aceptarEspera(id, { forzarCuota = false, cuotasFaltan = nu
   const m = await obtenerEspera(id);
   if (!m) return { ok: false, motivo: 'no_existe' };
   if (m.estado === 'aceptado' || m.estado === 'editado') return { ok: true, movimientoId: m.movimiento_id };
+  if (m.estado === 'descartado') return { ok: false, motivo: 'ya_resuelto' };
   if (m.motivo_codigo === 'cartola_adelantada') {
     const r = await (await import('../sincronizacion.js')).postergarCartolaAdelantada(id);
     if (!r.ok) return r;

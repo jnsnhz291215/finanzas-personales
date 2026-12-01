@@ -7,6 +7,9 @@
  * ept_<carga> aceptar todos los que quedan sin dudas · epy_<mov> «sí, ya la pagué» · epn_<mov> «no, aún no» · epz_<mov> corregir cuántas van pagadas ·
  * epw_<mov>_<n> elegir cuántas · epq_<mov>_<cargo> elegir el cargo que paga la cartola ·
  * eps_<mov> saltar una cartola adelantada · epx_<mov> buscar su pago ahora.
+ * Grupos (la misma glosa y cuenta): epe_<rep> aceptar todos · epg_<rep> cambiar categoría · epi_<rep>_<cat> elegir categoría · epj_<rep> ver uno por uno ·
+ * epp_<rep> descartar todos · epR_<mov>_<cat> recordar la categoría para esa glosa (crea una regla).
+ * Toda la revisión ocurre en UN solo mensaje que se edita (editMessageText) con un contador; no se manda un «Aceptado» por cada uno.
  * Las preguntas llevan botones temporales (botonesTemporales.js): vencen a los 15 minutos y /pendientes las retoma.
  */
 
@@ -16,6 +19,8 @@ import { fechaHoySantiago } from './fechas.js';
 import { listarCategorias, listarCuentasConBanco } from '../gestion.js';
 import { obtenerCompra, fijarCuotasPagadas } from '../cuotas.js';
 import { fechaDMA, textoPreguntaSinVencer, nombreDeMes } from '../cartolaAdelantada.js';
+import { glosaVisible } from '../reglasCartola.js';
+import { pendientesDeTodas, ordenarYAgrupar, aceptarSinDudas, textoResultadoSinDudas, recordarRegla, claveDeGrupo, esDudaReal, razonDeDuda } from '../cargas/revision.js';
 import {
   cargasEnEspera, obtenerCarga, movimientosPendientes, obtenerEspera, editarEspera, aceptarEspera, descartarEspera, guardarDatosEspera, posponerHastaVencer, fijarEstadoCarga, cerrarSiCompleta,
   guardarAviso, fijarRecordatorio, marcarRecordatorioEnviado, vencidosPorPreguntar, marcarRepreguntado, registrarAlTerminar, registrarCancelador
@@ -81,10 +86,10 @@ export function tecladoAviso(cargas, recordatorio) {
 }
 
 /** La pregunta de un movimiento en espera */
-export function textoMovimiento(m, { indice, total }, esc = (t) => t) {
+export function textoMovimiento(m, { indice, total, encabezado = null }, esc = (t) => t) {
   const cuota = m.cuota ? ` · cuota ${m.cuota.numero}/${m.cuota.total}` : '';
   return [
-    `<b>Movimiento ${indice} de ${total}</b>`,
+    encabezado ?? `<b>Movimiento ${indice} de ${total}</b>`,
     `${esc(m.fecha.split('-').reverse().join('-'))} · <b>${dinero(m.monto)}</b> (${m.tipo === 'abono' ? 'abono' : 'cargo'})${cuota}`,
     esc(m.descripcion),
     `Categoría: ${m.categoria ? esc(m.categoria) : 'sin categoría'}`,
@@ -93,7 +98,7 @@ export function textoMovimiento(m, { indice, total }, esc = (t) => t) {
   ].join('\n');
 }
 
-export function tecladoMovimiento(m, cargaId) {
+export function tecladoMovimiento(m, cargaId, { recordar = null } = {}) {
   if (m.motivo_codigo === 'posible_traspaso') {
     return [
       [{ text: 'Sí es el mismo', callback_data: `epa_${m.id}` }, { text: 'No son distintos', callback_data: `epd_${m.id}` }],
@@ -150,7 +155,34 @@ export function tecladoMovimiento(m, cargaId) {
     [{ text: 'Aceptar', callback_data: `epa_${m.id}` }, { text: 'Descartar', callback_data: `epd_${m.id}` }],
     [{ text: 'Cambiar categoría', callback_data: `epc_${m.id}` }, { text: 'Cambiar cuenta', callback_data: `epu_${m.id}` }],
     [{ text: 'Editar monto', callback_data: `epm_${m.id}` }],
-    [{ text: 'Aceptar todos los que quedan sin dudas', callback_data: `ept_${cargaId}` }],
+    ...(recordar ? [[{ text: 'Recordar para esta glosa', callback_data: `epR_${m.id}_${recordar}` }]] : []),
+    [{ text: 'Aceptar todos los que quedan sin dudas', callback_data: `ept_${cargaId ?? 0}` }],
+    botonCerrar()
+  ];
+}
+
+/** El texto de un grupo: «COMISION ADMINISTRACION MENSUAL · 6 movimientos · $17.130 en total» */
+export function textoGrupo(grupo, { encabezado }, esc = (t) => t) {
+  const r = grupo.representante;
+  const fechas = grupo.movimientos.map(m => m.fecha).sort();
+  const corta = (f) => f.split('-').reverse().slice(0, 2).join('-');
+  return [
+    encabezado,
+    `<b>${esc(glosaVisible(r.descripcion))}</b> · ${grupo.n} movimientos · ${dinero(grupo.total)} en total`,
+    `${r.tipo === 'abono' ? 'Abonos' : 'Cargos'} del ${corta(fechas[0])}${fechas.at(-1) !== fechas[0] ? ` al ${corta(fechas.at(-1))}` : ''}`,
+    `Cuenta: ${r.cuenta ? esc(r.cuenta) : 'sin cuenta'}`,
+    `Categoría: ${grupo.movimientos.every(m => m.categoria_id === r.categoria_id) && r.categoria ? esc(r.categoria) : 'sin categoría'}`,
+    ...(grupo.duda ? [`<i>Duda: ${esc(grupo.movimientos.filter(esDudaReal).map(razonDeDuda).filter((x, i, a) => a.indexOf(x) === i).join(', '))}</i>`] : [])
+  ].join('\n');
+}
+
+export function tecladoGrupo(grupo, cargaId, { recordar = null } = {}) {
+  const rep = grupo.representante.id;
+  return [
+    [{ text: 'Aceptar todos', callback_data: `epe_${rep}` }, { text: 'Cambiar categoría', callback_data: `epg_${rep}` }],
+    [{ text: 'Ver uno por uno', callback_data: `epj_${rep}` }, { text: 'Descartar todos', callback_data: `epp_${rep}` }],
+    ...(recordar ? [[{ text: 'Recordar para esta glosa', callback_data: `epR_${rep}_${recordar}` }]] : []),
+    [{ text: 'Aceptar todos los que quedan sin dudas', callback_data: `ept_${cargaId ?? 0}` }],
     botonCerrar()
   ];
 }
@@ -226,7 +258,15 @@ export function crearCargasBot(ctx) {
     if (enviado?.message_id) for (const c of lista) await guardarAviso(c.id, chatId, enviado.message_id);
   }
 
-  // ----- Revisión uno por uno -----
+  // ----- Revisión: un solo mensaje que se edita, con un contador -----
+
+  /** La sesión de revisión del chat: { cargaId, messageId, total, nota, sinAgrupar, recordar } */
+  async function abrirSesion(chatId, cargaId, messageId = null) {
+    const pendientes = await pendientesDeTodas({ cargaId });
+    const sesion = { cargaId, messageId, total: pendientes.length, nota: null, sinAgrupar: new Set(), recordar: null };
+    revisiones.set(chatId, sesion);
+    return sesion;
+  }
 
   async function revisar(chatId, cargaId) {
     const carga = await obtenerCarga(cargaId);
@@ -234,34 +274,85 @@ export function crearCargasBot(ctx) {
       await enviar(chatId, 'Esa carga ya no está pendiente.');
       return;
     }
-    revisiones.set(chatId, { cargaId });
+    await abrirSesion(chatId, cargaId);
     if (carga.estado === 'en_espera') await fijarEstadoCarga(cargaId, 'resolviendo');
     registro(`revisión de la carga ${cargaId}`);
-    await siguiente(chatId);
+    await avanzar(chatId);
   }
 
-  async function siguiente(chatId) {
+  /** Pinta (o repinta) el mensaje de la revisión: lo edita y, si ya no se puede editar, manda uno nuevo */
+  async function pintar(chatId, sesion, texto, teclado) {
+    const opciones = { reply_markup: { inline_keyboard: teclado } };
+    let enviado = null;
+    if (sesion.messageId) {
+      const editado = await editar(texto, { chat_id: chatId, message_id: sesion.messageId, ...opciones });
+      if (editado) enviado = { message_id: sesion.messageId };
+    }
+    if (!enviado) enviado = await enviar(chatId, texto, opciones);
+    if (enviado?.message_id) {
+      sesion.messageId = enviado.message_id;
+      ctx.botonesTemporales?.registrar({
+        chatId, messageId: enviado.message_id, venceEn: Date.now() + VIDA_PREGUNTA_MS, texto,
+        aviso: 'Estos botones ya no están disponibles: /pendientes retoma la revisión.',
+        acciones: teclado.flat().map(b => b.callback_data).filter(Boolean)
+      });
+    }
+  }
+
+  /**
+   * Muestra lo que sigue: primero los grupos más grandes, después las dudas reales y al final los sueltos. `nota` es una línea con lo último que pasó.
+   * `enfocar`: un movimiento que se acaba de cambiar (categoría, cuenta, monto): se vuelve a mostrar ese mismo en vez de saltar a otro.
+   */
+  async function avanzar(chatId, nota = null, { enfocar = null } = {}) {
     const sesion = revisiones.get(chatId);
     if (!sesion) return;
-    const pendientes = await movimientosPendientes(sesion.cargaId);
+    if (nota !== null) sesion.nota = nota || null;
+    const pendientes = await pendientesDeTodas({ cargaId: sesion.cargaId });
+    const revisados = Math.max(0, sesion.total - pendientes.length);
+    const encabezado = `<b>Revisión · ${revisados} de ${sesion.total}</b>`;
+    const lineaNota = sesion.nota ? `\n<i>${esc(sesion.nota)}</i>` : '';
+
     if (pendientes.length === 0) {
       revisiones.delete(chatId);
-      const carga = await obtenerCarga(sesion.cargaId);
-      const cuenta = (e) => carga.movimientos.filter(m => m.estado === e).length;
-      await fijarEstadoCarga(sesion.cargaId, 'terminada');
-      await enviar(chatId, `Listo: terminé la carga. Aceptados ${cuenta('aceptado') + cuenta('editado')}, descartados ${cuenta('descartado')}.`);
+      let resumen = `Revisé ${sesion.total}.`;
+      if (sesion.cargaId) {
+        const carga = await obtenerCarga(sesion.cargaId);
+        const n = (e) => carga.movimientos.filter(m => m.estado === e).length;
+        await fijarEstadoCarga(sesion.cargaId, 'terminada');
+        resumen = `Listo: terminé la carga. Aceptados ${n('aceptado') + n('editado')}, descartados ${n('descartado')}.`;
+      }
+      const final = `${resumen}${lineaNota}`;
+      if (sesion.messageId) {
+        const editado = await editar(final, { chat_id: chatId, message_id: sesion.messageId, reply_markup: { inline_keyboard: [botonCerrar()] } });
+        if (!editado) await enviar(chatId, final, { reply_markup: { inline_keyboard: [botonCerrar()] } });
+      } else await enviar(chatId, final, { reply_markup: { inline_keyboard: [botonCerrar()] } });
       return;
     }
-    const todos = (await obtenerCarga(sesion.cargaId)).movimientos;
-    const m = pendientes[0];
-    const indice = todos.findIndex(x => x.id === m.id) + 1;
-    await conVencimiento(chatId, textoMovimiento(m, { indice, total: todos.length }, esc), tecladoMovimiento(m, sesion.cargaId));
+
+    const items = ordenarYAgrupar(pendientes, { sinAgrupar: sesion.sinAgrupar });
+    const it = (enfocar ? items.find(x => x.ids.includes(Number(enfocar))) : null) ?? items[0];
+    const recordar = sesion.recordar && it.ids.includes(sesion.recordar.id) ? sesion.recordar.cat : null;
+    if (sesion.recordar && !recordar) sesion.recordar = null;
+    if (it.grupo) {
+      await pintar(chatId, sesion, `${textoGrupo(it, { encabezado }, esc)}${lineaNota}`, tecladoGrupo(it, sesion.cargaId, { recordar }));
+    } else {
+      await pintar(chatId, sesion, `${textoMovimiento(it.representante, { encabezado }, esc)}${lineaNota}`, tecladoMovimiento(it.representante, sesion.cargaId, { recordar }));
+    }
   }
 
-  /** Sigue con el siguiente en un mensaje nuevo; el anterior queda con lo que se decidió */
+  /** Lo que se resolvió: se sigue con lo que viene. Un «Aceptado» o «Descartado» suelto no se manda: el contador ya lo dice. */
   async function resolver(chatId, messageId, textoFinal) {
-    await editar(textoFinal, { chat_id: chatId, message_id: messageId });
-    await siguiente(chatId);
+    const silencio = /^(Aceptado: lo guardé como movimiento\.|Descartado\.)$/.test(textoFinal ?? '');
+    await avanzar(chatId, silencio ? '' : textoFinal);
+  }
+
+  /** Los movimientos pendientes que forman el mismo grupo que `rep` (misma glosa, cuenta y sentido, en su carga) */
+  async function miembrosDelGrupo(repId) {
+    const rep = await obtenerEspera(repId);
+    if (!rep || rep.estado !== 'pendiente') return [];
+    const clave = claveDeGrupo(rep);
+    if (!clave) return [rep];
+    return (await pendientesDeTodas({ cargaId: rep.carga_id })).filter(m => claveDeGrupo(m) === clave);
   }
 
   async function aceptar(chatId, messageId, id, opciones = {}) {
@@ -272,6 +363,7 @@ export function crearCargasBot(ctx) {
       return undefined;
     }
     if (r.ok) return resolver(chatId, messageId, r.ligado ? 'Listo: lo marqué como pago de esa cartola.' : 'Aceptado: lo guardé como movimiento.');
+    if (r.motivo === 'ya_resuelto') return resolver(chatId, messageId, '');
     if (r.motivo === 'sin_cuenta') {
       await editar('No sé de qué cuenta es: elige una.', { chat_id: chatId, message_id: messageId });
       return elegirCuenta(chatId, messageId, id);
@@ -287,14 +379,14 @@ export function crearCargasBot(ctx) {
     return resolver(chatId, messageId, 'No pude guardarlo.');
   }
 
-  async function elegirCategoria(chatId, messageId, id) {
+  async function elegirCategoria(chatId, messageId, id, { grupo = false } = {}) {
     const categorias = await listarCategorias();
     const filas = [];
     for (let i = 0; i < categorias.length && i < 24; i += 2) {
-      filas.push(categorias.slice(i, i + 2).map(c => ({ text: c.nombre.slice(0, 24), callback_data: `epk_${id}_${c.id}` })));
+      filas.push(categorias.slice(i, i + 2).map(c => ({ text: c.nombre.slice(0, 24), callback_data: `${grupo ? 'epi' : 'epk'}_${id}_${c.id}` })));
     }
     filas.push([{ text: 'Volver', callback_data: `epb_${id}` }, ...botonCerrar()]);
-    await editar('¿Qué categoría le pongo?', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: filas } });
+    await editar(grupo ? '¿Qué categoría le pongo a todo el grupo?' : '¿Qué categoría le pongo?', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: filas } });
   }
 
   async function elegirCuenta(chatId, messageId, id) {
@@ -304,27 +396,24 @@ export function crearCargasBot(ctx) {
     await editar('¿De qué cuenta es?', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: filas } });
   }
 
-  /** Vuelve a mostrar la pregunta de un movimiento en el mismo mensaje */
-  async function mostrar(chatId, messageId, id) {
-    const m = await obtenerEspera(id);
-    const sesion = revisiones.get(chatId);
-    const todos = m?.carga_id ? (await obtenerCarga(m.carga_id)).movimientos : [m];
-    const indice = todos.findIndex(x => x.id === id) + 1;
-    await editar(textoMovimiento(m, { indice, total: todos.length }, esc), {
-      chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: tecladoMovimiento(m, sesion?.cargaId ?? m.carga_id) }
-    });
+  /** «Aceptar todos los que quedan sin dudas»: una categoría faltante o incierta no es una duda; se acepta como «Sin categoría» */
+  async function aceptarLosSinDudas(chatId, cargaId) {
+    const r = await aceptarSinDudas({ cargaId: cargaId || null });
+    registro(`aceptados sin dudas: ${r.aceptados}, quedan ${r.quedan.length}`);
+    await avanzar(chatId, textoResultadoSinDudas(r));
   }
 
-  async function aceptarSinDudas(chatId, messageId, cargaId) {
-    const pendientes = await movimientosPendientes(cargaId);
+  async function aceptarGrupo(chatId, repId) {
+    const miembros = await miembrosDelGrupo(repId);
     let aceptados = 0;
-    for (const m of pendientes) {
-      if (m.motivo_codigo || !m.cuenta_id) continue;
-      if ((await aceptarEspera(m.id)).ok) aceptados++;
+    const quedan = {};
+    for (const m of miembros) {
+      const r = await aceptarEspera(m.id);
+      if (r.ok) aceptados++;
+      else quedan[r.motivo === 'sin_cuenta' ? 'cuenta incierta' : 'no se pudo guardar'] = (quedan[r.motivo === 'sin_cuenta' ? 'cuenta incierta' : 'no se pudo guardar'] ?? 0) + 1;
     }
-    registro(`aceptados sin dudas: ${aceptados}`);
-    await editar(`Acepté ${aceptados} movimiento${aceptados === 1 ? '' : 's'} sin dudas. Sigo con los que quedan.`, { chat_id: chatId, message_id: messageId });
-    await siguiente(chatId);
+    const resto = Object.entries(quedan).map(([razon, n]) => `${n} ${razon}`).join(', ');
+    await avanzar(chatId, `Acepté ${aceptados} de ${miembros.length}${resto ? `; quedan: ${resto}` : ''}.`);
   }
 
   // ----- Cartola sin vencer -----
@@ -363,7 +452,7 @@ export function crearCargasBot(ctx) {
   // ----- Callbacks y texto -----
 
   async function manejarCallback(cb, chatId, data) {
-    const m = /^ep([a-z])_(.+)$/.exec(data);
+    const m = /^ep([a-zA-Z])_(.+)$/.exec(data);
     if (!m) return false;
     if (!esChatAutorizado(chatId)) {
       await responderCallback(cb.id, { text: 'No autorizado' });
@@ -375,6 +464,11 @@ export function crearCargasBot(ctx) {
     try {
       const [a, b] = resto.split('_');
       const id = Number(a);
+      // Un botón de un mensaje viejo (o tras reiniciar el bot): la revisión se retoma desde ese movimiento, en ese mismo mensaje
+      if (!['r', 'l', 'o'].includes(tipo) && !revisiones.has(chatId)) {
+        const carga = tipo === 't' ? id : (await obtenerEspera(id))?.carga_id ?? null;
+        await abrirSesion(chatId, carga || null, messageId);
+      }
       switch (tipo) {
         case 'r': {
           let cargaId = id;
@@ -404,11 +498,53 @@ export function crearCargasBot(ctx) {
         case 'f': await aceptar(chatId, messageId, id, { forzarCuota: true }); break;
         case 'd': await descartarEspera(id); await resolver(chatId, messageId, 'Descartado.'); break;
         case 'c': await elegirCategoria(chatId, messageId, id); break;
+        case 'g': await elegirCategoria(chatId, messageId, id, { grupo: true }); break;
         case 'k': {
           const categorias = await listarCategorias();
           const cat = categorias.find(c => c.id === Number(b));
-          if (cat) await editarEspera(id, { categoria_id: cat.id, categoria: cat.nombre });
-          await mostrar(chatId, messageId, id);
+          if (cat) {
+            await editarEspera(id, { categoria_id: cat.id, categoria: cat.nombre });
+            const sesion = revisiones.get(chatId);
+            if (sesion) sesion.recordar = { id, cat: cat.id };
+          }
+          await avanzar(chatId, '', { enfocar: id });
+          break;
+        }
+        case 'i': {
+          // La categoría para todo el grupo
+          const categorias = await listarCategorias();
+          const cat = categorias.find(c => c.id === Number(b));
+          if (cat) {
+            for (const mm of await miembrosDelGrupo(id)) await editarEspera(mm.id, { categoria_id: cat.id, categoria: cat.nombre });
+            const sesion = revisiones.get(chatId);
+            if (sesion) sesion.recordar = { id, cat: cat.id };
+          }
+          await avanzar(chatId, '', { enfocar: id });
+          break;
+        }
+        case 'R': {
+          // «Recordar para esta glosa»: crea una regla de categoría que las próximas cargas aplican solas
+          const mov = await obtenerEspera(id);
+          const r = mov ? await recordarRegla(mov.descripcion, Number(b)) : { ok: false, error: 'El movimiento ya no existe' };
+          const sesion = revisiones.get(chatId);
+          if (sesion) sesion.recordar = null;
+          await avanzar(chatId, r.ok ? `Regla ${r.yaExistia ? 'ya existía' : 'creada'}: «${r.fragmento}» → ${r.categoria}. Las próximas cargas la aplican solas${r.aplicadas ? ` (y puse la categoría a ${r.aplicadas} que esperaban)` : ''}.` : `No pude crear la regla: ${r.error}.`, { enfocar: id });
+          break;
+        }
+        case 'e': await aceptarGrupo(chatId, id); break;
+        case 'p': {
+          const miembros = await miembrosDelGrupo(id);
+          for (const mm of miembros) await descartarEspera(mm.id);
+          await avanzar(chatId, `Descarté ${miembros.length}.`);
+          break;
+        }
+        case 'j': {
+          // Ver uno por uno: ese grupo se deshace para esta revisión
+          const mov = await obtenerEspera(id);
+          const sesion = revisiones.get(chatId);
+          const clave = mov ? claveDeGrupo(mov) : null;
+          if (sesion && clave) sesion.sinAgrupar.add(clave);
+          await avanzar(chatId, '', { enfocar: id });
           break;
         }
         case 'u': await elegirCuenta(chatId, messageId, id); break;
@@ -416,15 +552,15 @@ export function crearCargasBot(ctx) {
           const cuentas = await listarCuentasConBanco();
           const cuenta = cuentas.find(c => c.id === Number(b));
           if (cuenta) await editarEspera(id, { cuenta_id: cuenta.id, cuenta: cuenta.nombre });
-          await mostrar(chatId, messageId, id);
+          await avanzar(chatId, '', { enfocar: id });
           break;
         }
-        case 'b': await mostrar(chatId, messageId, id); break;
+        case 'b': await avanzar(chatId, null, { enfocar: id }); break;
         case 'm':
           esperandoMonto.set(chatId, id);
           await editar('Escribe el monto correcto (solo el número, por ejemplo 12500).', { chat_id: chatId, message_id: messageId });
           break;
-        case 't': await aceptarSinDudas(chatId, messageId, id); break;
+        case 't': await aceptarLosSinDudas(chatId, id); break;
         case 'y': await yaPague(chatId, messageId, id); break;
         case 'n': await aunNo(chatId, messageId, id); break;
         case 'z': await corregir(chatId, messageId, id); break;
@@ -487,10 +623,13 @@ export function crearCargasBot(ctx) {
       return true;
     }
     await editarEspera(id, { monto: numero });
+    if (revisiones.has(chatId)) {
+      await avanzar(chatId, '', { enfocar: id });
+      return true;
+    }
     const m = await obtenerEspera(id);
-    const todos = m?.carga_id ? (await obtenerCarga(m.carga_id)).movimientos : [m];
-    const indice = todos.findIndex(x => x.id === id) + 1;
-    await conVencimiento(chatId, textoMovimiento(m, { indice, total: todos.length }, esc), tecladoMovimiento(m, m.carga_id));
+    await abrirSesion(chatId, m?.carga_id ?? null);
+    await avanzar(chatId, '', { enfocar: id });
     return true;
   }
 

@@ -4,6 +4,8 @@
  *                              instante (201) y analiza en segundo plano; una sola carga analizándose a la vez (409 si hay otra).
  *   GET  /cargas               las últimas cargas, con la cuenta de movimientos en espera por estado
  *   GET  /cargas/:id           la carga con sus movimientos en espera (solo lectura: se resuelven en Telegram con /pendientes)
+ *   GET  /cargas/en-espera           los movimientos en espera de todas las cargas, agrupados por glosa y cuenta, en el orden de la revisión
+ *   POST /cargas/en-espera/accion    { accion: aceptar | descartar | categoria | cuenta, ids, categoria_id?, cuenta_id?, recordar? }
  *   POST /cargas/:id/cancelar  detiene el análisis (o la revisión) y deja lo que falta como descartado
  */
 
@@ -12,6 +14,7 @@ import multer from 'multer';
 import path from 'node:path';
 import { ruta, errorDeSolicitud } from './errores.js';
 import { enmascararTexto } from './mascara.js';
+import { listarParaTabla, accionMasiva } from '../cargas/revision.js';
 import { crearCarga, listarCargas, obtenerCarga, cancelarCarga, EXTENSIONES_CARGA, MAX_ARCHIVOS, MAX_BYTES_ARCHIVO, MAX_TEXTO } from '../cargas/cargas.js';
 
 const subida = multer({
@@ -79,6 +82,23 @@ export function rutasCargas() {
 
   router.get('/', ruta(async (_req, res) => {
     res.json({ cargas: (await listarCargas(30)).map(cargaPublica) });
+  }));
+
+  // La revisión en tabla de la app: lo que está en espera en TODAS las cargas, agrupado y ordenado como en Telegram (/pendientes). Lo que se resuelve aquí no se
+  // vuelve a preguntar en Telegram y al revés: los dos leen el mismo estado.
+  router.get('/en-espera', ruta(async (_req, res) => {
+    const items = await listarParaTabla();
+    res.json({
+      items: items.map(i => ({ ...i, descripcion: enmascararTexto(i.descripcion), cuenta: enmascararTexto(i.cuenta) })),
+      total_movimientos: items.reduce((s, i) => s + i.n, 0)
+    });
+  }));
+
+  // Una acción sobre varios movimientos: { accion: 'aceptar' | 'descartar' | 'categoria' | 'cuenta', ids: [..], categoria_id?, cuenta_id?, recordar? }
+  router.post('/en-espera/accion', ruta(async (req, res) => {
+    const b = req.body ?? {};
+    const r = await accionMasiva({ accion: b.accion, ids: b.ids, categoriaId: b.categoria_id ?? null, cuentaId: b.cuenta_id ?? null, recordar: b.recordar === true });
+    res.json(r);
   }));
 
   router.get('/:id', ruta(async (req, res) => {

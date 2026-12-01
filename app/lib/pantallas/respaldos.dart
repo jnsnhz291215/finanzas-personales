@@ -1,4 +1,3 @@
-import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -13,6 +12,7 @@ import '../estado/proveedores.dart';
 import '../formato.dart';
 import '../tema.dart';
 import '../ui/shell.dart';
+import '../ui/zona_arrastre.dart';
 import '../ui/widgets.dart';
 
 const _extensiones = ['pdf', 'jpg', 'jpeg', 'png'];
@@ -28,7 +28,6 @@ class PantallaRespaldos extends ConsumerStatefulWidget {
 }
 
 class _PantallaRespaldosState extends ConsumerState<PantallaRespaldos> {
-  bool _arrastrando = false;
   bool _leyendo = false;
   String? _filtro;
 
@@ -49,11 +48,9 @@ class _PantallaRespaldosState extends ConsumerState<PantallaRespaldos> {
     }
   }
 
-  Future<void> _soltaron(DropDetails d) async {
-    setState(() => _arrastrando = false);
-    for (final item in d.items) {
-      if (item is! DropFileItem || !_extensiones.contains(item.name.split('.').last.toLowerCase())) continue;
-      await _subir(ArchivoSubido(nombre: item.name, bytes: await item.file.readAsBytes()));
+  Future<void> _soltaron(List<ArchivoArrastrado> archivos, int rechazados) async {
+    if (archivos.isNotEmpty) {
+      await _subir(ArchivoSubido(nombre: archivos.first.nombre, bytes: archivos.first.bytes));
       return;
     }
     if (mounted) avisar(context, 'Solo se aceptan PDF e imágenes (jpg, jpeg, png).');
@@ -82,7 +79,6 @@ class _PantallaRespaldosState extends ConsumerState<PantallaRespaldos> {
   Widget build(BuildContext context) {
     final respaldos = ref.watch(respaldosProvider);
     final ultimos = ref.watch(ultimosIngresosProvider);
-    final tema = Theme.of(context);
 
     final lista = (respaldos.value ?? const <RespaldoIngreso>[]).where((r) => _filtro == null || r.tipo == _filtro).toList();
     final porMes = <String, List<RespaldoIngreso>>{};
@@ -94,12 +90,11 @@ class _PantallaRespaldosState extends ConsumerState<PantallaRespaldos> {
       appBar: appBarSeccion(context, 'Respaldos', actions: [
         IconButton(tooltip: 'Subir un respaldo', onPressed: _leyendo ? null : _elegir, icon: const FaIcon(FontAwesomeIcons.fileArrowUp, size: 18)),
       ]),
-      body: DropTarget(
-        onEnter: (_) => setState(() => _arrastrando = true),
-        onLeave: () => setState(() => _arrastrando = false),
-        onDrop: _soltaron,
-        child: Stack(children: [
-          ContenidoCentrado(
+      body: ZonaArrastre(
+        extensiones: _extensiones,
+        alSoltar: _soltaron,
+        texto: 'Suelta aquí el respaldo',
+        child: ContenidoCentrado(
             child: RefreshIndicator(
               onRefresh: () async {
                 _refrescar();
@@ -142,17 +137,6 @@ class _PantallaRespaldosState extends ConsumerState<PantallaRespaldos> {
               ]),
             ),
           ),
-          if (_arrastrando)
-            Positioned.fill(
-              child: IgnorePointer(
-                child: Container(
-                  color: tema.colorScheme.primary.withValues(alpha: 0.12),
-                  alignment: Alignment.center,
-                  child: Text('Suelta aquí el respaldo', style: tema.textTheme.titleLarge),
-                ),
-              ),
-            ),
-        ]),
       ),
     );
   }

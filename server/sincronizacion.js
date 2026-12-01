@@ -9,7 +9,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fechaHoySantiago, sumarDias, diaSemana } from './telegram/fechas.js';
-import { cartolaSinVencer } from './cartolaAdelantada.js';
+import { cartolaSinVencer, nombreDeMes } from './cartolaAdelantada.js';
 import { normalizar } from './telegram/cuentas.js';
 import { claveMovimiento } from './cartolas.js';
 import { parsearTextoMercadoPago, huellaFila } from './capturasMercadoPago.js';
@@ -249,7 +249,8 @@ function primerDiaDelMes(iso) {
 }
 
 function preguntaAdelantada(cartola, hoy) {
-  const mes = String(cartola.vencimiento).slice(5, 7);
+  // El nombre del mes («enero»), no el número («01»)
+  const mes = nombreDeMes(String(cartola.vencimiento).slice(0, 7));
   return `Hoy es ${fechaCorta(hoy)} y la última cartola de la tarjeta ${cartola.ultimos4} es del periodo ${periodoVisible(cartola.periodo)}. ¿La salto y la dejamos para ${mes}?`;
 }
 

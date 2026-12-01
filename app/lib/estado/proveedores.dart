@@ -103,6 +103,8 @@ final respaldosProvider = FutureProvider.autoDispose<List<RespaldoIngreso>>((ref
 
 final bytesRespaldoProvider = FutureProvider.autoDispose.family<List<int>, int>((ref, id) => ref.watch(repositorioProvider).bytesRespaldo(id));
 
+final enEsperaProvider = FutureProvider.autoDispose<List<ItemEnEspera>>((ref) => ref.watch(repositorioProvider).enEspera());
+
 final cargasProvider = FutureProvider.autoDispose<List<Carga>>((ref) => ref.watch(repositorioProvider).cargas());
 
 final cargaDetalleProvider = FutureProvider.autoDispose.family<Carga, int>((ref, id) => ref.watch(repositorioProvider).carga(id));

@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
@@ -11,6 +10,8 @@ import '../api/modelos.dart';
 import '../estado/proveedores.dart';
 import '../formato.dart';
 import '../ui/shell.dart';
+import 'revisar_en_espera.dart';
+import '../ui/zona_arrastre.dart';
 import '../ui/widgets.dart';
 
 const _extensiones = ['pdf', 'jpg', 'jpeg', 'png'];
@@ -30,7 +31,6 @@ class _PantallaCargaState extends ConsumerState<PantallaCarga> {
   final List<ArchivoSubido> _adjuntos = [];
   Timer? _reloj;
   bool _subiendo = false;
-  bool _arrastrando = false;
   Object? _error;
   int _vistas = 0;
 
@@ -66,26 +66,12 @@ class _PantallaCargaState extends ConsumerState<PantallaCarga> {
     }
   }
 
-  Future<void> _soltaron(DropDetails d) async {
-    final nuevos = <ArchivoSubido>[];
-    var otros = 0;
-    for (final item in d.items) {
-      if (item is! DropFileItem) {
-        otros++;
-        continue;
-      }
-      final ext = item.name.split('.').last.toLowerCase();
-      if (!_extensiones.contains(ext)) {
-        otros++;
-        continue;
-      }
-      nuevos.add(ArchivoSubido(nombre: item.name, bytes: await item.file.readAsBytes()));
-    }
+  /// Los archivos que se soltaron en cualquier parte de la pantalla (web: eventos del navegador; escritorio: desktop_drop)
+  Future<void> _soltaron(List<ArchivoArrastrado> archivos, int rechazados) async {
     if (!mounted) return;
     setState(() {
-      _arrastrando = false;
-      _adjuntos.addAll(nuevos);
-      if (otros > 0) _error = const ApiError(paso: 'cargas', causa: 'Solo se aceptan PDF e imágenes (jpg, jpeg, png).');
+      _adjuntos.addAll([for (final a in archivos) ArchivoSubido(nombre: a.nombre, bytes: a.bytes)]);
+      if (rechazados > 0) _error = const ApiError(paso: 'cargas', causa: 'Solo se aceptan PDF e imágenes (jpg, jpeg, png).');
     });
   }
 
@@ -129,7 +115,6 @@ class _PantallaCargaState extends ConsumerState<PantallaCarga> {
     final cargas = ref.watch(cargasProvider);
     final lista = cargas.value;
     final hayAnalizando = lista?.any((c) => c.analizando) ?? false;
-    final tema = Theme.of(context);
 
     Widget historial;
     if (lista == null) {
@@ -153,39 +138,33 @@ class _PantallaCargaState extends ConsumerState<PantallaCarga> {
     }
 
     return Scaffold(
-      appBar: appBarSeccion(context, 'Carga'),
-      body: DropTarget(
-        onEnter: (_) => setState(() => _arrastrando = true),
-        onLeave: () => setState(() => _arrastrando = false),
-        onDrop: _soltaron,
-        child: Stack(children: [
-          ContenidoCentrado(
-            child: Column(children: [
-              Expanded(child: historial),
-              const Divider(height: 1),
-              _Compositor(
-                texto: _texto,
-                adjuntos: _adjuntos,
-                subiendo: _subiendo,
-                bloqueado: hayAnalizando,
-                error: _error,
-                alAdjuntar: _elegirArchivos,
-                alQuitar: (a) => setState(() => _adjuntos.remove(a)),
-                alEnviar: _enviar,
-              ),
-            ]),
-          ),
-          if (_arrastrando)
-            Positioned.fill(
-              child: IgnorePointer(
-                child: Container(
-                  color: tema.colorScheme.primary.withValues(alpha: 0.12),
-                  alignment: Alignment.center,
-                  child: Text('Suelta aquí los archivos', style: tema.textTheme.titleLarge),
-                ),
-              ),
+      appBar: appBarSeccion(context, 'Carga', actions: [
+        IconButton(
+          tooltip: 'Revisar en espera',
+          onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const PantallaRevisarEnEspera(), fullscreenDialog: true)),
+          icon: const FaIcon(FontAwesomeIcons.tableList, size: 18),
+        ),
+      ]),
+      body: ZonaArrastre(
+        extensiones: _extensiones,
+        alSoltar: _soltaron,
+        texto: 'Suelta aquí los archivos',
+        child: ContenidoCentrado(
+          child: Column(children: [
+            Expanded(child: historial),
+            const Divider(height: 1),
+            _Compositor(
+              texto: _texto,
+              adjuntos: _adjuntos,
+              subiendo: _subiendo,
+              bloqueado: hayAnalizando,
+              error: _error,
+              alAdjuntar: _elegirArchivos,
+              alQuitar: (a) => setState(() => _adjuntos.remove(a)),
+              alEnviar: _enviar,
             ),
-        ]),
+          ]),
+        ),
       ),
     );
   }

@@ -70,17 +70,29 @@ class PantallaAjustes extends ConsumerWidget {
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('Borra todos tus datos del servidor. Antes se hace un respaldo y pide un código que llega por Telegram.'),
+                const Text('Borran datos del servidor. Antes se hace un respaldo y cada uno pide un código que llega por Telegram y una frase de confirmación.'),
                 const SizedBox(height: 12),
-                FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: Theme.of(context).colorScheme.error,
-                    foregroundColor: Theme.of(context).colorScheme.onError,
+                Wrap(spacing: 8, runSpacing: 8, children: [
+                  OutlinedButton.icon(
+                    onPressed: () => mostrarBorrado(context, tipo: 'movimientos'),
+                    icon: const FaIcon(FontAwesomeIcons.receipt, size: 16),
+                    label: const Text('Borrar solo movimientos'),
                   ),
-                  onPressed: () => mostrarBorradoTotal(context),
-                  icon: const FaIcon(FontAwesomeIcons.trashCan, size: 16),
-                  label: const Text('Borrar todos los datos'),
-                ),
+                  OutlinedButton.icon(
+                    onPressed: () => mostrarBorrado(context, tipo: 'datos'),
+                    icon: const FaIcon(FontAwesomeIcons.broom, size: 16),
+                    label: const Text('Borrar datos (conservar cuentas y tarjetas)'),
+                  ),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Theme.of(context).colorScheme.error,
+                      foregroundColor: Theme.of(context).colorScheme.onError,
+                    ),
+                    onPressed: () => mostrarBorradoTotal(context),
+                    icon: const FaIcon(FontAwesomeIcons.trashCan, size: 16),
+                    label: const Text('Borrar todos los datos'),
+                  ),
+                ]),
               ]),
             ),
           ),

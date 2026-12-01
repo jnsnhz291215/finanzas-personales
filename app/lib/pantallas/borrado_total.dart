@@ -6,18 +6,59 @@ import 'package:material_ui/material_ui.dart';
 import '../api/api_error.dart';
 import '../estado/proveedores.dart';
 
-const String _frase = 'BORRAR TODO';
+/// Lo que cambia entre el borrado total y los dos parciales: la frase y los textos.
+class _TipoBorrado {
+  const _TipoBorrado(this.id, this.frase, this.titulo, this.explicacion, this.conserva, this.boton);
 
-/// Diálogo de «Borrar todos los datos»: explica qué se borra, pide el código que llega por Telegram y la frase exacta, muestra el resumen y
-/// vuelve al login. El servidor hace un respaldo completo antes de borrar; si falla, no se borra nada.
-Future<void> mostrarBorradoTotal(BuildContext context) {
-  return showDialog<void>(context: context, barrierDismissible: false, builder: (_) => const _DialogoBorrado());
+  final String id;
+  final String frase;
+  final String titulo;
+  final String explicacion;
+  final String conserva;
+  final String boton;
 }
+
+const _tipos = {
+  'todo': _TipoBorrado(
+    'todo',
+    'BORRAR TODO',
+    'Borrar todos los datos',
+    'Se borran TODOS tus datos: movimientos, cuentas y tarjetas, cuotas, deudas, gastos fijos, reglas, categorías personalizadas, cartolas y comprobantes guardados. Se cierran todas las sesiones de la app.',
+    'Después se recrean las categorías base y el plan de ahorro.',
+    'Borrar todo',
+  ),
+  'movimientos': _TipoBorrado(
+    'movimientos',
+    'BORRAR MOVIMIENTOS',
+    'Borrar solo movimientos',
+    'Se borran los movimientos y lo que depende de ellos: los que esperan revisión, los traspasos, los calces rechazados, las cartolas postergadas, las sincronizaciones y la memoria de las cartolas ya importadas (así se pueden subir de nuevo).',
+    'Se conservan los pagos por partes, las deudas, los ahorros, las cargas, los respaldos de ingreso, las cuentas y las tarjetas. Lo que apuntaba a un movimiento borrado queda sin ligar y los contadores de cuotas se recalculan.',
+    'Borrar movimientos',
+  ),
+  'datos': _TipoBorrado(
+    'datos',
+    'BORRAR DATOS',
+    'Borrar datos (conservar cuentas y tarjetas)',
+    'Se borra todo lo de los movimientos y además las cargas (con sus archivos), los pagos por partes, las deudas y abonos, los respaldos de ingreso y los ahorros (capturas, saldos y movimientos).',
+    'Se conservan las cuentas y tarjetas con sus vínculos, la cuenta principal, los alias de ahorro, las preferencias, las categorías, las reglas de categoría y las sesiones.',
+    'Borrar datos',
+  ),
+};
+
+/// Diálogo de borrado: explica qué se borra y qué se conserva, pide el código que llega por Telegram y la frase exacta, y muestra cuántas filas se borraron por
+/// tabla. El servidor hace un respaldo completo antes de borrar; si falla, no se borra nada. `tipo`: 'todo' (vuelve al login), 'movimientos' o 'datos'.
+Future<void> mostrarBorrado(BuildContext context, {String tipo = 'todo'}) {
+  return showDialog<void>(context: context, barrierDismissible: false, builder: (_) => _DialogoBorrado(tipo: _tipos[tipo]!));
+}
+
+Future<void> mostrarBorradoTotal(BuildContext context) => mostrarBorrado(context);
 
 enum _Paso { aviso, codigo, resumen }
 
 class _DialogoBorrado extends ConsumerStatefulWidget {
-  const _DialogoBorrado();
+  const _DialogoBorrado({required this.tipo});
+
+  final _TipoBorrado tipo;
 
   @override
   ConsumerState<_DialogoBorrado> createState() => _DialogoBorradoState();
@@ -38,7 +79,7 @@ class _DialogoBorradoState extends ConsumerState<_DialogoBorrado> {
     super.dispose();
   }
 
-  bool get _listo => _codigo.text.trim().length == 6 && _confirmacion.text.trim() == _frase;
+  bool get _listo => _codigo.text.trim().length == 6 && _confirmacion.text.trim() == widget.tipo.frase;
 
   Future<void> _pedirCodigo() async {
     setState(() {
@@ -46,7 +87,7 @@ class _DialogoBorradoState extends ConsumerState<_DialogoBorrado> {
       _error = null;
     });
     try {
-      await ref.read(repositorioProvider).solicitarBorrado();
+      await ref.read(repositorioProvider).solicitarBorrado(tipo: widget.tipo.id);
       if (mounted) setState(() => _paso = _Paso.codigo);
     } catch (e) {
       if (mounted) setState(() => _error = ApiError.desde(e).causa);
@@ -61,7 +102,7 @@ class _DialogoBorradoState extends ConsumerState<_DialogoBorrado> {
       _error = null;
     });
     try {
-      final r = await ref.read(repositorioProvider).confirmarBorrado(codigo: _codigo.text.trim(), confirmacion: _confirmacion.text.trim());
+      final r = await ref.read(repositorioProvider).confirmarBorrado(codigo: _codigo.text.trim(), confirmacion: _confirmacion.text.trim(), tipo: widget.tipo.id);
       if (mounted) {
         setState(() {
           _resumen = r;
@@ -73,6 +114,18 @@ class _DialogoBorradoState extends ConsumerState<_DialogoBorrado> {
     } finally {
       if (mounted) setState(() => _trabajando = false);
     }
+  }
+
+  /// Un borrado parcial: la sesión sigue; se recargan las pantallas con lo que cambió
+  void _terminar() {
+    ref.invalidate(resumenProvider);
+    ref.invalidate(cuotasProvider);
+    ref.invalidate(deudasProvider);
+    ref.invalidate(cargasProvider);
+    ref.invalidate(enEsperaProvider);
+    ref.invalidate(respaldosProvider);
+    ref.invalidate(cuentasAgrupadasProvider);
+    Navigator.of(context).pop();
   }
 
   /// Las sesiones ya se cerraron en el servidor: se limpia la sesión local y el router lleva al login.
@@ -88,18 +141,12 @@ class _DialogoBorradoState extends ConsumerState<_DialogoBorrado> {
       case _Paso.aviso:
         return AlertDialog(
           icon: FaIcon(FontAwesomeIcons.triangleExclamation, color: tema.colorScheme.error),
-          title: const Text('Borrar todos los datos'),
+          title: Text(widget.tipo.titulo),
           content: SingleChildScrollView(
             child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text(
-                'Se borran TODOS tus datos: movimientos, cuentas y tarjetas, cuotas, deudas, gastos fijos, reglas, categorías personalizadas, '
-                'cartolas y comprobantes guardados. Se cierran todas las sesiones de la app.',
-              ),
+              Text(widget.tipo.explicacion),
               const SizedBox(height: 12),
-              const Text(
-                'Antes de borrar se hace un respaldo completo en el servidor y se puede restaurar desde Telegram con /mantenimiento → Restaurar respaldo. '
-                'Después se recrean las categorías base y el plan de ahorro.',
-              ),
+              Text('Antes de borrar se hace un respaldo completo en el servidor y se puede restaurar desde Telegram con /mantenimiento → Restaurar respaldo. ${widget.tipo.conserva}'),
               const SizedBox(height: 12),
               const Text('Para seguir te mando un código de 6 dígitos por Telegram (distinto al del login).'),
               if (_error != null) ...[const SizedBox(height: 12), Text(_error!, style: TextStyle(color: tema.colorScheme.error))],
@@ -134,7 +181,7 @@ class _DialogoBorradoState extends ConsumerState<_DialogoBorrado> {
               TextField(
                 controller: _confirmacion,
                 textCapitalization: TextCapitalization.characters,
-                decoration: const InputDecoration(labelText: 'Escribe $_frase'),
+                decoration: InputDecoration(labelText: 'Escribe ${widget.tipo.frase}'),
                 onChanged: (_) => setState(() {}),
               ),
               if (_error != null) ...[const SizedBox(height: 12), Text(_error!, style: TextStyle(color: tema.colorScheme.error))],
@@ -145,32 +192,42 @@ class _DialogoBorradoState extends ConsumerState<_DialogoBorrado> {
             FilledButton(
               style: FilledButton.styleFrom(backgroundColor: tema.colorScheme.error, foregroundColor: tema.colorScheme.onError),
               onPressed: (_trabajando || !_listo) ? null : _borrar,
-              child: Text(_trabajando ? 'Borrando...' : 'Borrar todo'),
+              child: Text(_trabajando ? 'Borrando...' : widget.tipo.boton),
             ),
           ],
         );
       case _Paso.resumen:
         final r = _resumen ?? const {};
+        final total = widget.tipo.id == 'todo';
         final respaldo = (r['respaldo'] is Map) ? (r['respaldo'] as Map)['ruta'] : null;
         final tablas = (r['tablas'] is Map) ? (r['tablas'] as Map).entries.where((e) => (e.value as num) > 0).toList() : const <MapEntry>[];
+        final referencias = (r['referencias'] is Map) ? (r['referencias'] as Map).entries.toList() : const <MapEntry>[];
         return AlertDialog(
           icon: FaIcon(FontAwesomeIcons.circleCheck, color: tema.colorScheme.primary),
-          title: const Text('Datos borrados'),
+          title: Text(total ? 'Datos borrados' : 'Borrado terminado'),
           content: SingleChildScrollView(
             child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Filas borradas: ${r['filas'] ?? 0}'),
-              Text('Archivos borrados: ${r['archivos'] ?? 0}'),
-              Text('Sesiones cerradas: ${r['sesionesCerradas'] ?? 0}'),
-              if (tablas.isNotEmpty) ...[
+              Text('Filas borradas: ${r['filas'] ?? 0}', style: const TextStyle(fontWeight: FontWeight.w700)),
+              if (tablas.isEmpty) const Text('No había nada que borrar.'),
+              for (final e in tablas) Text('${e.key}: ${e.value}'),
+              if ((r['archivos'] ?? 0) != 0 || total) Text('Archivos borrados: ${r['archivos'] ?? 0}'),
+              if (total) Text('Sesiones cerradas: ${r['sesionesCerradas'] ?? 0}'),
+              if (referencias.isNotEmpty) ...[
                 const SizedBox(height: 8),
-                Text(tablas.map((e) => '${e.key}: ${e.value}').join(' · '), style: tema.textTheme.bodySmall),
+                Text('Quedaron sin ligar: ${referencias.map((e) => '${e.key}: ${e.value}').join(' · ')}', style: tema.textTheme.bodySmall),
               ],
+              if ((r['cuotasRecalculadas'] ?? 0) != 0) Text('Contadores de cuotas recalculados: ${r['cuotasRecalculadas']}'),
               if (respaldo != null) ...[const SizedBox(height: 12), Text('Respaldo: $respaldo')],
               const SizedBox(height: 12),
-              const Text('Se recrearon las categorías base y el plan de ahorro. Vuelves al inicio de sesión.'),
+              Text(total ? 'Se recrearon las categorías base y el plan de ahorro. Vuelves al inicio de sesión.' : 'Tu sesión sigue abierta.'),
             ]),
           ),
-          actions: [FilledButton(onPressed: _volverAlLogin, child: const Text('Ir al inicio de sesión'))],
+          actions: [
+            FilledButton(
+              onPressed: total ? _volverAlLogin : _terminar,
+              child: Text(total ? 'Ir al inicio de sesión' : 'Listo'),
+            ),
+          ],
         );
     }
   }

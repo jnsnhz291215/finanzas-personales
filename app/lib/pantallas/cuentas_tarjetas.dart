@@ -321,7 +321,6 @@ class _FormularioState extends ConsumerState<_Formulario> {
         'banco': ?texto(_banco),
         'titular': ?texto(_titular),
         'ultimos4': ?texto(_ultimos4),
-        'nombre_mostrar': ?texto(_nombreMostrar),
         if (_tarjeta) 'cuenta_id': ?_cuentaId,
       };
     }
@@ -404,7 +403,8 @@ class _FormularioState extends ConsumerState<_Formulario> {
               const SizedBox(height: 12),
               TextFormField(
                 controller: _nombre,
-                decoration: const InputDecoration(labelText: 'Nombre'),
+                // En una cuenta automática el nombre que se edita es el que se muestra: el real lo puso la cartola y no cambia
+                decoration: InputDecoration(labelText: _bloqueada ? 'Nombre para mostrar' : 'Nombre'),
                 validator: (v) => (v ?? '').trim().isEmpty ? 'Escribe un nombre' : null,
               ),
               const SizedBox(height: 12),
@@ -421,7 +421,7 @@ class _FormularioState extends ConsumerState<_Formulario> {
                 decoration: const InputDecoration(labelText: 'Últimos 4 dígitos (opcional)', counterText: '', helperText: 'Nunca el número completo'),
                 validator: (v) => (v ?? '').isEmpty || v!.length == 4 ? null : 'Deben ser exactamente 4 dígitos',
               ),
-              if (!_bloqueada) ...[
+              if (_editando && !_bloqueada) ...[
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: _nombreMostrar,
