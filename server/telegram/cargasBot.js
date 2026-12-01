@@ -247,8 +247,11 @@ export function paginar(lista, porPagina = LINEAS_POR_PAGINA) {
 export function textoOtrosCobros(grupos, { pagina = 0, marcados = new Set(), modoMarcar = false, conDudas = 0, nota = null } = {}, esc = (t) => t) {
   const paginas = paginar(grupos);
   const p = Math.min(Math.max(0, pagina), paginas.length - 1);
-  const cobros = grupos.reduce((s, g) => s + g.n, 0);
-  const total = grupos.reduce((s, g) => s + (g.tipo === 'abono' ? -g.total : g.total), 0);
+  // El encabezado cuenta solo cargos, en positivo: un abono no es un cobro (los de tarjeta de crédito son pago_tarjeta y ni llegan aquí)
+  const cargos = grupos.filter(g => g.tipo !== 'abono');
+  const abonos = grupos.length - cargos.length;
+  const cobros = cargos.reduce((s, g) => s + g.n, 0);
+  const total = cargos.reduce((s, g) => s + Math.abs(g.total), 0);
   const lineas = paginas[p].map((g, i) => {
     const num = p * LINEAS_POR_PAGINA + i + 1;
     const marca = marcados.has(g.clave) ? '✗ ' : '';
@@ -256,7 +259,8 @@ export function textoOtrosCobros(grupos, { pagina = 0, marcados = new Set(), mod
   });
   return [
     `<b>¿Estos cobros son correctos? ¿Son tuyos?</b>`,
-    `${cobros} ${cobros === 1 ? 'cobro' : 'cobros'} en ${grupos.length} ${grupos.length === 1 ? 'glosa' : 'glosas'} · ${dinero(total)}${paginas.length > 1 ? ` · página ${p + 1} de ${paginas.length}` : ''}`,
+    `${cobros} ${cobros === 1 ? 'cobro' : 'cobros'} en ${cargos.length} ${cargos.length === 1 ? 'glosa' : 'glosas'} · ${dinero(total)}${paginas.length > 1 ? ` · página ${p + 1} de ${paginas.length}` : ''}`,
+    ...(abonos > 0 ? [`<i>Además ${abonos} ${abonos === 1 ? 'glosa de abonos' : 'glosas de abonos'} de otras cuentas, que no suman.</i>`] : []),
     '',
     ...lineas,
     ...(modoMarcar ? ['', 'Toca el número de los que NO son tuyos (✗); después «Listo».'] : []),

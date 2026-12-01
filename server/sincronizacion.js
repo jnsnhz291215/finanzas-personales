@@ -1460,9 +1460,9 @@ async function correccionesDeCartolas({ problemas, modo, cambios }) {
   const aplicar = modo === 'aplicar';
   const r = await ejecutarCorrecciones({ aplicar });
   const estado = aplicar ? 'aplicado' : 'pendiente';
-  const hay = r.tarjeta.archivos > 0 || r.pagos.encontrados > 0 || (aplicar ? r.cuotas.creadas + r.cuotas.actualizadas + r.cuotas.ligados : r.cuotas.movimientos) > 0;
+  const hay = r.tarjeta.archivos > 0 || r.pagos.encontrados > 0 || r.esperas.encontrados > 0 || (aplicar ? r.cuotas.creadas + r.cuotas.actualizadas + r.cuotas.ligados : r.cuotas.movimientos) > 0;
   if (!hay) return;
-  const [, lineaPagos, lineaCuotas] = lineasDeCorrecciones(r);
+  const [, lineaPagos, lineaEsperas, lineaCuotas] = lineasDeCorrecciones(r);
   if (r.tarjeta.archivos > 0) {
     problemas.push(problemaBase({
       tipo: 'correccion', origen: 'cartola', mensaje: `${r.tarjeta.archivos} cartola(s) estaban en otra cuenta; ${r.tarjeta.movimientos} movimientos pasan a la tarjeta con esos últimos 4`,
@@ -1474,6 +1474,12 @@ async function correccionesDeCartolas({ problemas, modo, cambios }) {
     problemas.push(problemaBase({
       tipo: 'correccion', origen: 'cartola', mensaje: lineaPagos, que_no_cuadra: 'Abonos de una tarjeta de crédito contados como ingreso',
       por_que: 'En una cartola de tarjeta de crédito los abonos y pagos son pagos a la tarjeta, no ingresos', accion_sugerida: 'Reclasificarlos como pago_tarjeta', estado
+    }));
+  }
+  if (r.esperas.encontrados > 0) {
+    problemas.push(problemaBase({
+      tipo: 'correccion', origen: 'cartola', mensaje: lineaEsperas, que_no_cuadra: 'Abonos de una tarjeta de crédito esperando una respuesta',
+      por_que: 'En una cartola de tarjeta de crédito los abonos y pagos son pagos a la tarjeta: no se preguntan', accion_sugerida: 'Guardarlos como pago_tarjeta', estado
     }));
   }
   if ((aplicar ? r.cuotas.creadas + r.cuotas.actualizadas + r.cuotas.ligados : r.cuotas.movimientos) > 0) {

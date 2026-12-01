@@ -17,22 +17,20 @@ async function consulta() {
   return (await import('./db.js')).query;
 }
 
-/** 2. Abonos de tarjetas de crédito guardados como ingreso -> pago_tarjeta */
+/**
+ * 2. Abonos de tarjetas de crédito guardados como ingreso (o como otro / compra) -> pago_tarjeta, sea cual sea su glosa («MONTO CANCELADO», «PAGO», «ABONO»...).
+ * No toca los traspasos entre cuentas propias ni lo ligado a uno.
+ */
+const FILTRO_ABONOS_DE_TARJETA = `tipo = 'abono' AND tipo_movimiento IN ('ingreso', 'otro', 'compra') AND traspaso_id IS NULL AND duplicado_de IS NULL
+       AND cuenta_id IN (SELECT id FROM cuentas WHERE tipo = 'tarjeta_credito')`;
+
 export async function corregirPagosTarjeta({ aplicar = true } = {}) {
   const query = await consulta();
-  const [filas] = await query(
-    `SELECT id FROM movimientos
-     WHERE tipo = 'abono' AND tipo_movimiento = 'ingreso' AND importado_de IS NOT NULL
-       AND cuenta_id IN (SELECT id FROM cuentas WHERE tipo = 'tarjeta_credito')`
-  );
+  const [filas] = await query(`SELECT id FROM movimientos WHERE ${FILTRO_ABONOS_DE_TARJETA}`);
   const ids = filas.map(f => Number(f.id));
   const encontrados = ids.length;
   if (!aplicar || encontrados === 0) return { encontrados, cambiados: 0, ids };
-  await query(
-    `UPDATE movimientos SET tipo_movimiento = 'pago_tarjeta'
-     WHERE tipo = 'abono' AND tipo_movimiento = 'ingreso' AND importado_de IS NOT NULL
-       AND cuenta_id IN (SELECT id FROM cuentas WHERE tipo = 'tarjeta_credito')`
-  );
+  await query(`UPDATE movimientos SET tipo_movimiento = 'pago_tarjeta' WHERE ${FILTRO_ABONOS_DE_TARJETA}`);
   return { encontrados, cambiados: encontrados, ids };
 }
 
@@ -111,7 +109,10 @@ export async function ejecutarCorrecciones({ aplicar = true } = {}) {
   const tarjeta = await reasignarTarjetaDeCartolas({ aplicar });
   const pagos = await corregirPagosTarjeta({ aplicar });
   const cuotas = await crearPagosPorPartesDeCartolas({ aplicar });
-  return { aplicado: aplicar, tarjeta, pagos, cuotas };
+  // Los mismos abonos que aún están en espera (preguntas pendientes): se cierran guardándolos como pago_tarjeta
+  const { aceptarPagosDeTarjeta } = await import('./cargas/revision.js');
+  const esperas = await aceptarPagosDeTarjeta({ aplicar });
+  return { aplicado: aplicar, tarjeta, pagos, cuotas, esperas };
 }
 
 /** El resultado en líneas de texto plano */
@@ -120,6 +121,7 @@ export function lineasDeCorrecciones(r) {
   return [
     `Cartolas con otra tarjeta${verbo}: ${r.tarjeta.archivos} (${r.tarjeta.movimientos} movimientos pasan a la tarjeta con esos últimos 4)`,
     `Abonos de tarjeta de crédito que eran ingreso${verbo}: ${r.pagos.encontrados}, ${r.aplicado ? `reclasificados como pago_tarjeta: ${r.pagos.cambiados}` : 'se reclasificarían como pago_tarjeta'}`,
+    `Abonos de tarjeta de crédito en espera (preguntas pendientes)${verbo}: ${r.esperas.encontrados}, ${r.aplicado ? `cerrados guardándolos como pago_tarjeta: ${r.esperas.aceptados}` : 'se guardarían como pago_tarjeta'}`,
     r.aplicado
       ? `Pagos por partes de cuotas de cartola: ${r.cuotas.creadas} creados, ${r.cuotas.actualizadas} actualizados, ${r.cuotas.ligados} movimientos ligados`
       : `Cargos en cuotas de tarjeta que se convertirían en pagos por partes${verbo}: ${r.cuotas.movimientos}`

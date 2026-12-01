@@ -93,9 +93,40 @@ export function ordenarYAgrupar(pendientes, { sinAgrupar = new Set() } = {}) {
   return [...grupos, ...dudas, ...conCategoria, ...sinCategoria];
 }
 
+/**
+ * Los abonos de una cartola de tarjeta de crédito son pago_tarjeta (el pago de la tarjeta: no son gasto ni ingreso), sea cual sea su glosa («MONTO CANCELADO», «PAGO»,
+ * «ABONO»...). No se preguntan: se guardan como pago_tarjeta. Los que tienen una duda real (un posible duplicado, por ejemplo) siguen esperando. Después, Sincronizar
+ * y el fin de la carga intentan calzarlos con la transferencia desde la cuenta de `pago_tarjeta_total`, como siempre.
+ * Devuelve { encontrados, aceptados, ids }; con `aplicar: false` solo cuenta.
+ */
+export async function aceptarPagosDeTarjeta({ cargaId = null, aplicar = true } = {}) {
+  const query = await consulta();
+  const [filas] = await query(
+    `SELECT e.id FROM movimientos_en_espera e JOIN cuentas c ON c.id = e.cuenta_id
+     WHERE e.estado = 'pendiente' AND e.tipo = 'abono' AND c.tipo = 'tarjeta_credito'
+       AND (e.motivo_codigo IS NULL OR e.motivo_codigo = 'categoria_incierta') ${cargaId ? 'AND e.carga_id = ?' : ''}
+     ORDER BY e.id`,
+    cargaId ? [cargaId] : []
+  );
+  const ids = filas.map(f => Number(f.id));
+  if (!aplicar || ids.length === 0) return { encontrados: ids.length, aceptados: 0, ids };
+  let aceptados = 0;
+  for (const id of ids) {
+    const r = await aceptarEspera(id);
+    if (r.ok) aceptados++;
+  }
+  return { encontrados: ids.length, aceptados, ids };
+}
+
 /** Todos los movimientos en espera pendientes (de todas las cargas), sin los que esperan su vencimiento */
 export async function pendientesDeTodas({ cargaId = null } = {}) {
   const query = await consulta();
+  // Los abonos de una tarjeta de crédito ya son pago_tarjeta: no entran a ninguna revisión
+  try {
+    await aceptarPagosDeTarjeta({ cargaId });
+  } catch (error) {
+    console.error('Error al guardar los pagos de tarjeta en espera:', error.code ?? error.name);
+  }
   const [filas] = await query(
     `SELECT * FROM movimientos_en_espera WHERE estado = 'pendiente' AND preguntado <> 1 ${cargaId ? 'AND carga_id = ?' : ''} ORDER BY carga_id, orden, id`,
     cargaId ? [cargaId] : []

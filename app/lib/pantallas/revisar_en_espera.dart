@@ -229,7 +229,9 @@ class _EstadoRevisarEnEspera extends ConsumerState<PantallaRevisarEnEspera> {
     final tema = Theme.of(context);
     final marcadosIds = _idsDe(lista, _marcados);
     final todos = _marcados.length == lista.length;
-    final cobros = lista.fold<int>(0, (s, i) => s + i.n);
+    // Solo cargos: un abono no es un cobro
+    final cargos = lista.where((i) => i.tipo != 'abono').toList();
+    final cobros = cargos.fold<int>(0, (s, i) => s + i.n);
     final sinDudas = [for (final i in lista) if (!i.duda) ...i.ids];
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Padding(
@@ -237,7 +239,7 @@ class _EstadoRevisarEnEspera extends ConsumerState<PantallaRevisarEnEspera> {
         child: Row(children: [
           const FaIcon(FontAwesomeIcons.receipt, size: 16),
           const SizedBox(width: 10),
-          Expanded(child: Text('Otros cobros · $cobros ${cobros == 1 ? 'cobro' : 'cobros'} en ${lista.length} ${lista.length == 1 ? 'fila' : 'filas'}', style: tema.textTheme.titleMedium)),
+          Expanded(child: Text('Otros cobros · $cobros ${cobros == 1 ? 'cobro' : 'cobros'} en ${cargos.length} ${cargos.length == 1 ? 'glosa' : 'glosas'}', style: tema.textTheme.titleMedium)),
         ]),
       ),
       Padding(
