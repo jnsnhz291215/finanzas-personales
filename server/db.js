@@ -226,6 +226,36 @@ if (MOTOR_ELEGIDO === 'mariadb') {
   }
 
   /**
+   * Migración idempotente (MariaDB): respaldos_ingreso (liquidaciones de sueldo, comprobantes de abono y capturas de la app del banco). El archivo vive
+   * en Storage/respaldos_ingreso/AAAA/MM/; `hash` evita guardar dos veces el mismo; `rut` va siempre enmascarado y de las cuentas solo los últimos 4.
+   */
+  async function migrarRespaldosIngreso(connection) {
+    await connection.query(
+      `CREATE TABLE IF NOT EXISTS respaldos_ingreso (
+        id INT PRIMARY KEY AUTO_INCREMENT,
+        tipo VARCHAR(10) NOT NULL DEFAULT 'otro',
+        fecha VARCHAR(10) NULL,
+        monto DECIMAL(15,2) NULL,
+        emisor VARCHAR(150) NULL,
+        periodo VARCHAR(7) NULL,
+        descripcion VARCHAR(300) NULL,
+        cuenta_id INT NULL,
+        archivo VARCHAR(300) NOT NULL,
+        nombre_original VARCHAR(150) NULL,
+        hash VARCHAR(64) NOT NULL,
+        mime VARCHAR(60) NULL,
+        movimiento_id INT NULL,
+        rut VARCHAR(20) NULL,
+        ultimos4_cuenta VARCHAR(4) NULL,
+        origen VARCHAR(10) NOT NULL DEFAULT 'app',
+        creado BIGINT NOT NULL,
+        UNIQUE KEY uq_respaldos_ingreso_hash (hash),
+        INDEX idx_respaldos_ingreso_tipo (tipo, fecha)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
+    );
+  }
+
+  /**
    * Migración idempotente (MariaDB): cargas (archivos y texto subidos desde la app o Telegram, analizados en segundo plano) y movimientos_en_espera
    * (lo que se detectó en ellas y todavía no se guardó como movimiento). carga_id es NULL en los movimientos en espera que nacen de una cartola
    * enviada directo por Telegram (cartola sin vencer: pago no confirmado).
@@ -606,6 +636,7 @@ if (MOTOR_ELEGIDO === 'mariadb') {
         await migrarCargosCartola(connection);
         await migrarBotonesTemporales(connection);
         await migrarCargas(connection);
+        await migrarRespaldosIngreso(connection);
         await migrarMensajesChat(connection);
         await migrarSesionesApp(connection);
         await migrarRegistros(connection);

@@ -12,6 +12,7 @@ import { rutasSistema } from './sistema.js';
 import { rutasMovimientos, rutasResumen, rutasCategorias, rutasCuotas, rutasDeudas } from './recursos.js';
 import { rutasCuentas, rutasTarjetas } from './cuentasApi.js';
 import { rutasCargas } from './cargasApi.js';
+import { rutasRespaldosIngreso, rutasIngresos, rutasArchivosFirmados } from './respaldosIngresoApi.js';
 
 /** Orígenes permitidos para CORS: APP_ORIGENES (separados por coma). Vacío = ningún origen de navegador (las apps nativas no usan CORS). */
 export function parsearOrigenes(valor) {
@@ -47,6 +48,9 @@ export function crearRouterApi({ env = process.env, deps }) {
   // 4. Login sin contraseña (público)
   router.use('/auth', crearRouterAuth(deps));
 
+  // 4b. El archivo de un respaldo con un enlace firmado de 2 minutos (se abre fuera de la app, sin Authorization)
+  router.use('/archivos', rutasArchivosFirmados());
+
   // 5. Todo lo demás exige token
   const protegido = express.Router();
   protegido.use(exigirToken());
@@ -58,6 +62,8 @@ export function crearRouterApi({ env = process.env, deps }) {
   protegido.use('/cuentas', rutasCuentas());
   protegido.use('/tarjetas', rutasTarjetas());
   protegido.use('/cargas', rutasCargas());
+  protegido.use('/respaldos-ingreso', rutasRespaldosIngreso());
+  protegido.use('/ingresos', rutasIngresos());
   protegido.use('/sistema', rutasSistema(deps));
   router.use(protegido);
 

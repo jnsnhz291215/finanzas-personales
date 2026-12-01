@@ -81,6 +81,7 @@ class Resumen {
     required this.gastosPorCategoria,
     required this.tarjetas,
     this.plan,
+    this.ultimoSueldo,
   });
 
   final String mes;
@@ -93,6 +94,9 @@ class Resumen {
   /// El resumen del plan de ahorro del mes tal como lo entrega la API (null si no está configurado).
   final Map<String, dynamic>? plan;
 
+  /// El último sueldo guardado (null si todavía no hay).
+  final UltimoIngreso? ultimoSueldo;
+
   factory Resumen.fromJson(Map<String, dynamic> j) => Resumen(
         mes: _txt(j['mes']) ?? '',
         ingresos: _num(j['ingresos']),
@@ -101,6 +105,7 @@ class Resumen {
         gastosPorCategoria: _lista(j['gastos_por_categoria']).map(GastoCategoria.fromJson).toList(),
         tarjetas: _lista(j['tarjetas']).map(Tarjeta.fromJson).toList(),
         plan: j['plan'] is Map ? Map<String, dynamic>.from(j['plan'] as Map) : null,
+        ultimoSueldo: UltimoIngreso.desde(j['ultimo_sueldo']),
       );
 }
 
@@ -643,4 +648,133 @@ class ArchivoSubido {
 
   final String nombre;
   final List<int> bytes;
+}
+
+// ---------------------------------------------------------------------------
+// Respaldos de ingresos
+// ---------------------------------------------------------------------------
+
+const tiposDeRespaldo = {'sueldo': 'Sueldo', 'abono': 'Abono', 'otro': 'Otro'};
+
+/// Una liquidación de sueldo, un comprobante de abono o una captura de la app del banco.
+class RespaldoIngreso {
+  const RespaldoIngreso({
+    required this.id,
+    required this.tipo,
+    required this.esImagen,
+    this.fecha,
+    this.monto,
+    this.emisor,
+    this.periodo,
+    this.descripcion,
+    this.cuentaId,
+    this.movimientoId,
+    this.nombre,
+  });
+
+  final int id;
+  final String tipo;
+  final String? fecha;
+  final num? monto;
+  final String? emisor;
+  final String? periodo;
+  final String? descripcion;
+  final int? cuentaId;
+
+  /// El ingreso (movimiento) al que está ligado, si lo hay.
+  final int? movimientoId;
+  final String? nombre;
+  final bool esImagen;
+
+  factory RespaldoIngreso.fromJson(Map<String, dynamic> j) => RespaldoIngreso(
+        id: _int(j['id']),
+        tipo: _txt(j['tipo']) ?? 'otro',
+        fecha: _txt(j['fecha']),
+        monto: j['monto'] == null ? null : _num(j['monto']),
+        emisor: _txt(j['emisor']),
+        periodo: _txt(j['periodo']),
+        descripcion: _txt(j['descripcion']),
+        cuentaId: j['cuenta_id'] == null ? null : _int(j['cuenta_id']),
+        movimientoId: j['movimiento_id'] == null ? null : _int(j['movimiento_id']),
+        nombre: _txt(j['nombre']),
+        esImagen: j['es_imagen'] == true,
+      );
+}
+
+/// El último sueldo o el último abono: monto, fecha, de quién y hace cuántos días.
+class UltimoIngreso {
+  const UltimoIngreso({required this.respaldoId, required this.monto, required this.fecha, required this.haceDias, this.emisor});
+
+  final int respaldoId;
+  final num monto;
+  final String fecha;
+  final int haceDias;
+  final String? emisor;
+
+  String get haceTexto => haceDias <= 0 ? 'hoy' : 'hace $haceDias ${haceDias == 1 ? 'día' : 'días'}';
+
+  static UltimoIngreso? desde(Object? j) {
+    if (j is! Map) return null;
+    final m = Map<String, dynamic>.from(j);
+    return UltimoIngreso(
+      respaldoId: _int(m['respaldo_id']),
+      monto: _num(m['monto']),
+      fecha: _txt(m['fecha']) ?? '',
+      haceDias: _int(m['hace_dias']),
+      emisor: _txt(m['emisor']),
+    );
+  }
+}
+
+class UltimosIngresos {
+  const UltimosIngresos({this.sueldo, this.abono});
+
+  final UltimoIngreso? sueldo;
+  final UltimoIngreso? abono;
+
+  factory UltimosIngresos.fromJson(Map<String, dynamic> j) => UltimosIngresos(sueldo: UltimoIngreso.desde(j['sueldo']), abono: UltimoIngreso.desde(j['abono']));
+}
+
+/// Un ingreso ya registrado que podría ser el de un respaldo (mismo monto, fecha a ±3 días).
+class IngresoCercano {
+  const IngresoCercano({required this.id, required this.fecha, required this.descripcion});
+
+  final int id;
+  final String fecha;
+  final String descripcion;
+
+  factory IngresoCercano.fromJson(Map<String, dynamic> j) =>
+      IngresoCercano(id: _int(j['id']), fecha: _txt(j['fecha']) ?? '', descripcion: _txt(j['descripcion']) ?? '');
+}
+
+/// Lo que se leyó de un archivo antes de guardarlo (lo que no salió seguro viene vacío).
+class DeteccionRespaldo {
+  const DeteccionRespaldo({this.tipo, this.fecha, this.monto, this.emisor, this.periodo, this.causa, this.cercanos = const [], this.rechazo, this.aviso});
+
+  final String? tipo;
+  final String? fecha;
+  final num? monto;
+  final String? emisor;
+  final String? periodo;
+  final String? causa;
+  final List<IngresoCercano> cercanos;
+
+  /// «Este abono es de [mes]. Para meses cerrados el respaldo es la cartola» (una captura de un mes cerrado).
+  final String? rechazo;
+  final String? aviso;
+
+  factory DeteccionRespaldo.fromJson(Map<String, dynamic> j) {
+    final d = j['detectado'] is Map ? Map<String, dynamic>.from(j['detectado'] as Map) : <String, dynamic>{};
+    return DeteccionRespaldo(
+      tipo: _txt(d['tipo']),
+      fecha: _txt(d['fecha']),
+      monto: d['monto'] == null ? null : _num(d['monto']),
+      emisor: _txt(d['emisor']),
+      periodo: _txt(d['periodo']),
+      causa: _txt(d['causa']),
+      cercanos: _lista(j['ingresos_cercanos']).map(IngresoCercano.fromJson).toList(),
+      rechazo: _txt(j['rechazo']),
+      aviso: _txt(j['aviso']),
+    );
+  }
 }

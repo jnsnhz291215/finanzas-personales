@@ -287,6 +287,75 @@ curl -X POST http://192.168.0.10:3010/api/v1/deudas/1/abonos -H "Authorization: 
 
 Errores típicos: `404` si la deuda, la cuenta o la transferencia no existen, `409` si la deuda está cerrada o esa transferencia ya está abonada, `400` si falta `cuenta_id` con `crear_transferencia`.
 
+## Respaldos de ingresos
+
+Liquidaciones de sueldo, comprobantes de abono y capturas de la app del banco, con lo que se pudo leer de cada uno y, si existe, el ingreso (movimiento) al que corresponden. Siempre queda visible el último sueldo y el último abono.
+
+- **Lectura local, sin Gemini**: el texto del PDF o el OCR local (`tesseract.js` con el idioma español, ya incluido en `node_modules`: no hay que instalar nada en el servidor) sacan tipo, fecha, monto líquido, emisor (empleador) y período. Lo que no sale seguro queda vacío para completarlo a mano; si el OCR no puede leer una imagen, igual se guarda y se piden los datos.
+- **Privacidad**: el RUT se guarda enmascarado (`12.***.***-9`) y de cualquier cuenta solo los últimos 4 dígitos. El texto leído nunca se guarda ni se registra.
+- **Archivos**: en `Storage/respaldos_ingreso/AAAA/MM/` (por la fecha del respaldo). El hash del archivo evita guardar el mismo dos veces (`409`). Hasta 15 MB; `.pdf`, `.jpg`, `.jpeg`, `.png`.
+- **Vínculo con un ingreso**: se propone el ingreso existente con el mismo monto y fecha a ±3 días (`ingresos_cercanos`); también se puede **crear** el ingreso con la misma función de dominio del bot. **Nunca se liga ni se crea solo.** Cuando después llega la cartola de ese mes, un respaldo sin ingreso se liga al abono que calce (mismo monto, ±3 días) sin duplicar nada.
+- **Capturas**: una imagen solo vale como respaldo si la fecha del abono es del mes actual (America/Santiago). Si es de un mes cerrado la API responde `422` «Este abono es de [mes]. Para meses cerrados el respaldo es la cartola»; se puede guardar igual **ligada** al movimiento que vino en la cartola (`ligar_movimiento_id`). Al subir una captura la respuesta trae `aviso`: «Sube la captura antes de fin de mes.».
+- **Borrado total**: el borrado total también borra estos respaldos y los incluye en su respaldo previo.
+
+### `POST /api/v1/respaldos-ingreso/leer`
+
+`multipart/form-data` con `archivo`. Lee el archivo y **no guarda nada**: devuelve lo detectado, los ingresos que calzan y, si es una captura de un mes cerrado, `rechazo`. Lo usa la app para mostrar el formulario con lo detectado.
+
+```json
+{ "detectado": { "tipo": "sueldo", "fecha": "2026-11-28", "monto": 1200000, "emisor": "Empresa Ejemplo SpA", "periodo": "2026-11", "rut": "76.***.***-7", "ultimos4_cuenta": "6789", "fuente": "pdf" },
+  "ingresos_cercanos": [{ "id": 31, "fecha": "2026-11-27", "monto": 1200000, "descripcion": "ABONO SUELDO", "cuenta_id": 1 }],
+  "rechazo": null, "aviso": null }
+```
+
+### `POST /api/v1/respaldos-ingreso`
+
+`multipart/form-data` con `archivo` y los datos (todos opcionales: lo que falte se completa con lo detectado, pero `tipo`, `fecha` y `monto` tienen que quedar definidos): `tipo` (`sueldo`|`abono`|`otro`), `fecha` (AAAA-MM-DD), `monto`, `emisor`, `periodo` (AAAA-MM), `descripcion`, `cuenta_id`; y para el ingreso, `ligar_movimiento_id` (liga a uno existente) o `crear_ingreso=true` con `cuenta_id` (lo crea).
+
+```bash
+curl -X POST http://192.168.0.10:3010/api/v1/respaldos-ingreso -H "Authorization: Bearer $TOKEN" \
+  -F "archivo=@liquidacion-noviembre.pdf" -F "tipo=sueldo" -F "monto=1200000" -F "ligar_movimiento_id=31"
+```
+
+Responde `201` con `{ "respaldo": {...}, "aviso": null }`. Errores: `400` datos que faltan o inválidos, `409` archivo repetido (o ingreso que ya tiene respaldo), `413` pasa de 15 MB, `422` captura de un mes cerrado.
+
+### `GET /api/v1/respaldos-ingreso`
+
+Filtros `?tipo=sueldo` y `?anio=2026`. Del más reciente al más antiguo: `{ "respaldos": [{ "id", "tipo", "fecha", "monto", "emisor", "periodo", "descripcion", "cuenta_id", "movimiento_id", "nombre", "mime", "es_imagen", "rut", "ultimos4_cuenta", "origen", "creado", "archivo_url" }] }`.
+
+### `GET /api/v1/respaldos-ingreso/:id`
+
+`{ "respaldo": {...}, "ingresos_cercanos": [...] }` (los ingresos que podrían ligarse, si todavía no tiene uno).
+
+### `PATCH /api/v1/respaldos-ingreso/:id`
+
+Cambia `tipo`, `fecha`, `monto`, `emisor`, `periodo`, `descripcion`, `cuenta_id` y `movimiento_id` (`null` lo desliga). `POST /respaldos-ingreso/:id/ligar` con `{ "movimiento_id": 31 }` o `{ "crear_ingreso": true, "cuenta_id": 1 }` liga o crea el ingreso de un respaldo ya guardado.
+
+### `DELETE /api/v1/respaldos-ingreso/:id`
+
+Borra el registro **y el archivo**. El ingreso ligado, si lo hay, no se toca.
+
+### `GET /api/v1/respaldos-ingreso/:id/archivo`
+
+El archivo (PDF o imagen) con `Authorization: Bearer`. Para abrirlo fuera de la app (navegador o visor del sistema), que no puede mandar el token: `POST /respaldos-ingreso/:id/enlace` devuelve `{ "url": "/archivos/respaldo-ingreso/12?t=...", "expira_en_seg": 120 }` y esa URL (bajo `/api/v1`) sirve el archivo sin `Authorization` durante 2 minutos.
+
+### `GET /api/v1/ingresos/ultimos`
+
+```json
+{ "sueldo": { "respaldo_id": 12, "monto": 1200000, "fecha": "2026-11-28", "emisor": "Empresa Ejemplo SpA", "periodo": "2026-11", "hace_dias": 3, "archivo_url": "/respaldos-ingreso/12/archivo" },
+  "abono": null }
+```
+
+`sueldo` y `abono` son `null` si todavía no hay. `GET /resumen` trae además `ultimo_sueldo` con lo mismo.
+
+### `POST /api/v1/ingresos/usar-ultimo-sueldo`
+
+Fija el ingreso base del plan de ahorro con el último sueldo (`404` si no hay uno). Cuando el mes no tiene ingresos y hay un último sueldo, la alerta `sin_ingresos` de `plan.alertas` en `GET /resumen` agrega «¿Usar tu último sueldo ($X del D-M-AAAA) como ingreso base?» y trae `accion: { "tipo": "usar_ultimo_sueldo", "monto", "fecha" }`: la app muestra un botón que llama a este endpoint, y el bot lo ofrece en `/plan`.
+
+### Telegram
+
+Un archivo (PDF o foto) con el texto «sueldo», «liquidación» o «abono» (por ejemplo «sueldo noviembre») se lee con las mismas reglas y se guarda con confirmación por botones: **Guardar**, **Guardar y ligar al ingreso del D-M-AAAA** (si calza uno) o **Guardar y crear el ingreso**. Si no pudo leer el monto, lo pide por texto. `/sueldo` muestra el último sueldo y el último abono.
+
 ## Cargas
 
 Subes cartolas (PDF o imagen) y un texto opcional desde la app; el servidor los analiza **en segundo plano** con el mismo análisis de archivos del bot (reglas locales primero; un PDF que no alcanza con reglas pasa por Gemini solo como texto enmascarado, nunca imágenes) y deja cada movimiento detectado **en espera**. No se guarda ningún movimiento hasta que lo aceptas en Telegram: al terminar el análisis el bot avisa y pregunta uno por uno (`/pendientes` retoma la revisión, `/cancelar` la detiene y deja lo que falta en espera).

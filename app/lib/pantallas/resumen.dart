@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../api/api_error.dart';
 import '../api/modelos.dart';
 import '../estado/proveedores.dart';
 import '../formato.dart';
@@ -85,7 +86,17 @@ class _ContenidoResumen extends StatelessWidget {
     final tema = Theme.of(context);
     final totalGastos = resumen.gastosPorCategoria.fold<num>(0, (s, c) => s + c.total);
     final plan = resumen.plan;
+    final sueldo = resumen.ultimoSueldo;
     return ListView(padding: const EdgeInsets.fromLTRB(16, 0, 16, 24), children: [
+      if (sueldo != null)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Row(children: [
+            FaIcon(FontAwesomeIcons.moneyCheckDollar, size: 13, color: tema.colorScheme.outline),
+            const SizedBox(width: 8),
+            Text('Último sueldo: ${clp(sueldo.monto)} · ${fechaCL(sueldo.fecha)} (${sueldo.haceTexto})', style: tema.textTheme.bodySmall),
+          ]),
+        ),
       LayoutBuilder(builder: (context, c) {
         final ancho = c.maxWidth >= 640 ? (c.maxWidth - 24) / 3 : c.maxWidth;
         Widget caja(Widget w) => SizedBox(width: ancho, child: w);
@@ -162,13 +173,13 @@ class _ContenidoResumen extends StatelessWidget {
 }
 
 /// Una alerta del plan de ahorro: icono y color según el nivel (info, aviso, crítica) y solo el mensaje, nunca el objeto crudo.
-class _AlertaPlan extends StatelessWidget {
+class _AlertaPlan extends ConsumerWidget {
   const _AlertaPlan({required this.alerta});
 
   final Object? alerta;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final tema = Theme.of(context);
     final String nivel;
     final String mensaje;
@@ -186,11 +197,32 @@ class _AlertaPlan extends StatelessWidget {
       'aviso' || 'advertencia' => (FontAwesomeIcons.triangleExclamation, const Color(0xFFB7791F)),
       _ => (FontAwesomeIcons.circleInfo, tema.colorScheme.primary),
     };
+    // «¿Usar tu último sueldo como ingreso base?»: la alerta trae una acción que se puede hacer con un botón
+    final accion = alerta is Map && (alerta as Map)['accion'] is Map ? Map<String, dynamic>.from((alerta as Map)['accion'] as Map) : null;
     return Padding(
       padding: const EdgeInsets.only(top: 8),
-      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Padding(padding: const EdgeInsets.only(top: 3, right: 8), child: FaIcon(icono, size: 14, color: color)),
-        Expanded(child: Text(mensaje, style: TextStyle(color: color))),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Padding(padding: const EdgeInsets.only(top: 3, right: 8), child: FaIcon(icono, size: 14, color: color)),
+          Expanded(child: Text(mensaje, style: TextStyle(color: color))),
+        ]),
+        if (accion != null && accion['tipo'] == 'usar_ultimo_sueldo')
+          Padding(
+            padding: const EdgeInsets.only(left: 22, top: 4),
+            child: OutlinedButton.icon(
+              onPressed: () async {
+                try {
+                  await ref.read(repositorioProvider).usarUltimoSueldo();
+                  ref.invalidate(resumenProvider);
+                  if (context.mounted) avisar(context, 'Listo: el ingreso base del plan es tu último sueldo.');
+                } catch (e) {
+                  if (context.mounted) avisar(context, ApiError.desde(e).causa);
+                }
+              },
+              icon: const FaIcon(FontAwesomeIcons.moneyCheckDollar, size: 14),
+              label: const Text('Usar como ingreso base'),
+            ),
+          ),
       ]),
     );
   }

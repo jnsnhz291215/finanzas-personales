@@ -363,6 +363,9 @@ export async function registrarImportacion({ archivo, hash, cuentaId, movimiento
     ]
   );
 
+  // Un respaldo de ingreso (liquidación, captura del abono) que estaba esperando esta cartola se liga al abono que calce; no se crea nada nuevo
+  await (await import('./respaldosIngreso.js')).ligarConMovimientos(registrados);
+
   return { importados: registrados.length, registrados, archivoId: registro.insertId, duplicados };
 }
 

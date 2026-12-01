@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 
+import '../config.dart';
 import 'api_client.dart';
 import 'modelos.dart';
 
@@ -129,6 +130,55 @@ class Repositorio {
       if (crearTransferencia) 'cuenta_id': cuentaId,
       if (!crearTransferencia) 'movimiento_id': ?movimientoId,
     });
+  }
+
+  // Respaldos de ingresos
+  Future<UltimosIngresos> ultimosIngresos() async => UltimosIngresos.fromJson(await _api.get('/ingresos/ultimos'));
+
+  Future<List<RespaldoIngreso>> respaldos({String? tipo, int? anio}) async {
+    final j = await _api.get('/respaldos-ingreso', consulta: {'tipo': ?tipo, 'anio': ?anio});
+    final lista = j['respaldos'];
+    return lista is List ? lista.whereType<Map>().map((e) => RespaldoIngreso.fromJson(Map<String, dynamic>.from(e))).toList() : <RespaldoIngreso>[];
+  }
+
+  /// Lee un archivo sin guardarlo: lo detectado y los ingresos que calzan.
+  Future<DeteccionRespaldo> leerRespaldo(ArchivoSubido archivo) async {
+    final form = FormData.fromMap({'archivo': MultipartFile.fromBytes(archivo.bytes, filename: archivo.nombre)});
+    return DeteccionRespaldo.fromJson(await _api.post('/respaldos-ingreso/leer', cuerpo: form));
+  }
+
+  /// Guarda el respaldo con lo confirmado. [ligarA] liga a un ingreso existente; [crearIngreso] lo crea en [cuentaId] (nunca se crea solo).
+  Future<String?> guardarRespaldo(ArchivoSubido archivo, {required Map<String, String> datos, int? ligarA, bool crearIngreso = false, int? cuentaId}) async {
+    final form = FormData.fromMap({
+      'archivo': MultipartFile.fromBytes(archivo.bytes, filename: archivo.nombre),
+      ...datos,
+      if (ligarA != null) 'ligar_movimiento_id': '$ligarA',
+      if (crearIngreso) 'crear_ingreso': 'true',
+      if (crearIngreso && cuentaId != null) 'cuenta_id': '$cuentaId',
+    });
+    final j = await _api.post('/respaldos-ingreso', cuerpo: form);
+    return j['aviso'] is String ? j['aviso'] as String : null;
+  }
+
+  Future<void> editarRespaldo(int id, Map<String, dynamic> cambios) async {
+    await _api.patch('/respaldos-ingreso/$id', cuerpo: cambios);
+  }
+
+  Future<void> borrarRespaldo(int id) async {
+    await _api.delete('/respaldos-ingreso/$id');
+  }
+
+  Future<List<int>> bytesRespaldo(int id) => _api.getBytes('/respaldos-ingreso/$id/archivo');
+
+  /// Un enlace firmado de 2 minutos para abrir el archivo en el navegador o el visor del sistema (URL completa).
+  Future<String> enlaceRespaldo(int id) async {
+    final j = await _api.post('/respaldos-ingreso/$id/enlace');
+    return '$apiBase$prefijoApi${j['url']}';
+  }
+
+  /// Fija el ingreso base del plan de ahorro con el último sueldo.
+  Future<void> usarUltimoSueldo() async {
+    await _api.post('/ingresos/usar-ultimo-sueldo');
   }
 
   // Cargas

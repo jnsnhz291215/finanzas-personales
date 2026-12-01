@@ -28,7 +28,9 @@ async function obtenerWorker() {
         langPath: spa.langPath,
         gzip: spa.gzip,
         cacheMethod: 'none',
-        logger: () => {}
+        logger: () => {},
+        // Sin esto, una imagen que el OCR no puede leer tira abajo todo el proceso: la promesa de recognize ya se rechaza y quien llama lo maneja
+        errorHandler: () => {}
       });
     })().catch((error) => {
       workerEnCurso = null;

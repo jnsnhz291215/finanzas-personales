@@ -130,6 +130,7 @@ export async function inicializarDB() {
     migrarCargosCartola(database);
     migrarBotonesTemporales(database);
     migrarCargas(database);
+    migrarRespaldosIngreso(database);
     migrarMensajesChat(database);
     migrarSesionesApp(database);
     migrarRegistros(database);
@@ -411,6 +412,35 @@ function migrarBotonesTemporales(database) {
       UNIQUE (chat_id, message_id)
     );
     CREATE INDEX IF NOT EXISTS idx_botones_temporales_vence ON botones_temporales(vence_en);
+  `);
+}
+
+/**
+ * Migración idempotente (SQLite): respaldos_ingreso (liquidaciones de sueldo, comprobantes de abono y capturas de la app del banco). El archivo vive en
+ * Storage/respaldos_ingreso/AAAA/MM/; `hash` evita guardar dos veces el mismo; `rut` va siempre enmascarado y de las cuentas solo los últimos 4.
+ */
+function migrarRespaldosIngreso(database) {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS respaldos_ingreso (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tipo TEXT NOT NULL DEFAULT 'otro',
+      fecha TEXT,
+      monto REAL,
+      emisor TEXT,
+      periodo TEXT,
+      descripcion TEXT,
+      cuenta_id INTEGER,
+      archivo TEXT NOT NULL,
+      nombre_original TEXT,
+      hash TEXT NOT NULL UNIQUE,
+      mime TEXT,
+      movimiento_id INTEGER,
+      rut TEXT,
+      ultimos4_cuenta TEXT,
+      origen TEXT NOT NULL DEFAULT 'app',
+      creado INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_respaldos_ingreso_tipo ON respaldos_ingreso(tipo, fecha);
   `);
 }
 

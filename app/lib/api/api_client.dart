@@ -109,6 +109,16 @@ class ApiClient {
 
   Future<Map<String, dynamic>> get(String ruta, {Map<String, dynamic>? consulta}) => pedir('GET', ruta, consulta: consulta);
   Future<Map<String, dynamic>> post(String ruta, {Object? cuerpo, bool conAuth = true}) => pedir('POST', ruta, cuerpo: cuerpo, conAuth: conAuth);
+  /// Descarga un archivo (bytes) con el token, por ejemplo la vista previa de un respaldo.
+  Future<List<int>> getBytes(String ruta) async {
+    try {
+      final r = await _dio.get<List<int>>(ruta, options: Options(responseType: ResponseType.bytes));
+      return r.data ?? <int>[];
+    } catch (e) {
+      throw ApiError.desde(e);
+    }
+  }
+
   Future<Map<String, dynamic>> patch(String ruta, {Object? cuerpo}) => pedir('PATCH', ruta, cuerpo: cuerpo);
   Future<Map<String, dynamic>> delete(String ruta) => pedir('DELETE', ruta);
 }

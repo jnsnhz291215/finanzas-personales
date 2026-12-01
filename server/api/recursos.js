@@ -15,6 +15,7 @@ import { fechaHoySantiago } from '../telegram/fechas.js';
 import { totalesDelMes, rangoDelMes } from '../resumenMes.js';
 import { gastosDelMes, listarCategorias, categoriaPorReglas } from '../gestion.js';
 import { obtenerPlan } from '../planAhorro.js';
+import { ultimos as ultimosIngresos, preguntaIngresoBase } from '../respaldosIngreso.js';
 import { insertarMovimiento } from '../movimientosDominio.js';
 import { eliminarRegistro } from '../registros.js';
 import { resolverTipos, requiereDestino } from '../tiposMovimiento.js';
@@ -219,8 +220,24 @@ function rutasResumen() {
     } catch {
       plan = null;
     }
+    // El último sueldo (dato chico del resumen) y, si el mes no tiene ingresos, la sugerencia de usarlo como ingreso base
+    let ultimoSueldo = null;
+    try {
+      ultimoSueldo = (await ultimosIngresos(hoy)).sueldo;
+    } catch {
+      ultimoSueldo = null;
+    }
+    if (plan && esActual && ultimoSueldo) {
+      plan = {
+        ...plan,
+        alertas: (plan.alertas ?? []).map(a => (a.codigo === 'sin_ingresos'
+          ? { ...a, mensaje: `${a.mensaje} ${preguntaIngresoBase(ultimoSueldo)}`, accion: { tipo: 'usar_ultimo_sueldo', monto: ultimoSueldo.monto, fecha: ultimoSueldo.fecha } }
+          : a))
+      };
+    }
     res.json({
       mes: mesTexto,
+      ultimo_sueldo: ultimoSueldo,
       ingresos: totales.ingresos,
       gastos: totales.gastos,
       saldo: totales.saldo,

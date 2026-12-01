@@ -29,6 +29,7 @@ async function bd() {
 
 /** Tablas de datos que se vacían, en orden: los hijos antes que los padres (por las claves foráneas) */
 export const TABLAS_A_BORRAR = [
+  'respaldos_ingreso',   // liquidaciones y comprobantes de ingreso (sus archivos van en el storage, que también se vacía)
   'movimientos_en_espera',
   'cargas',
   'abonos',              // abonos de las deudas con abonos libres

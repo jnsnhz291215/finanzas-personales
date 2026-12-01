@@ -13,6 +13,7 @@ import 'pantallas/login.dart';
 import 'pantallas/movimientos.dart';
 import 'pantallas/no_configurada.dart';
 import 'pantallas/resumen.dart';
+import 'pantallas/respaldos.dart';
 import 'ui/shell.dart';
 import 'ui/widgets.dart';
 
@@ -51,6 +52,7 @@ final routerProvider = Provider<GoRouter>((ref) {
           StatefulShellBranch(routes: [GoRoute(path: '/deudas', builder: (_, _) => const PantallaDeudas())]),
           StatefulShellBranch(routes: [GoRoute(path: '/cuentas', builder: (_, _) => const PantallaCuentasTarjetas())]),
           StatefulShellBranch(routes: [GoRoute(path: '/carga', builder: (_, _) => const PantallaCarga())]),
+          StatefulShellBranch(routes: [GoRoute(path: '/respaldos', builder: (_, _) => const PantallaRespaldos())]),
           StatefulShellBranch(routes: [GoRoute(path: '/ajustes', builder: (_, _) => const PantallaAjustes())]),
         ],
       ),

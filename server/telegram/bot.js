@@ -43,6 +43,8 @@ import { crearBotonesTemporales } from './botonesTemporales.js';
 import { crearMantenimiento } from './mantenimientoBot.js';
 import { crearBorradoTotal } from './borradoTotalBot.js';
 import { crearCargasBot } from './cargasBot.js';
+import { crearRespaldosIngresoBot } from './respaldosIngresoBot.js';
+import { ultimos as ultimosIngresos, preguntaIngresoBase } from '../respaldosIngreso.js';
 import { instalarBufferErrores } from './bufferErrores.js';
 import { crearLimpiar } from './limpiarBot.js';
 import { crearCuotasGestion } from './cuotasGestionBot.js';
@@ -117,6 +119,8 @@ let mantenimiento = null;
 let borradoTotal = null;
 // Cargas de la app: aviso, revisión uno por uno y /pendientes (cargasBot.js); se crea al iniciar el bot
 let cargasBot = null;
+// Respaldos de ingresos (sueldo, abonos) y /sueldo (respaldosIngresoBot.js); se crea al iniciar el bot
+let respaldosIngreso = null;
 let limpiar = null;
 let cuotasGestion = null;
 let deudas = null;
@@ -490,6 +494,8 @@ export async function iniciarBot() {
     cargasBot = crearCargasBot({ bot, enviar, editar, responderCallback, esc, esChatAutorizado, botonesTemporales, chatId: () => allowedChatIds[0] ?? null });
     cargasBot.configurarComandos();
     cargasBot.iniciar();
+    respaldosIngreso = crearRespaldosIngresoBot({ bot, enviar, editar, responderCallback, esc, esChatAutorizado, descargarBuffer });
+    respaldosIngreso.configurarComandos();
     mantenimiento = crearMantenimiento({
       bot, enviar, editar, responderCallback, esc, esChatAutorizado,
       iniciarRestauracion: (chatId, messageId) => borradoTotal.iniciarRestauracion(chatId, messageId)
@@ -851,6 +857,11 @@ function configurarManejadores() {
       return;
     }
 
+    // Un archivo con «sueldo», «liquidación» o «abono»: se guarda como respaldo de ingreso (con confirmación)
+    if ((msg.document || msg.photo) && msg.caption && respaldosIngreso && await respaldosIngreso.manejarEnvio(msg)) {
+      return;
+    }
+
     // Foto de una cartola (caption "cartola de la 8263", álbum o texto justo antes): se lee con OCR como una cartola más
     if (msg.photo && cartolas?.esFotoDeCartola(chatId, { caption: msg.caption, mediaGroupId: msg.media_group_id }) && await manejarFotoCartola(msg)) {
       return;
@@ -886,6 +897,11 @@ function configurarManejadores() {
 
     // El código (y la frase) de /borrartodo o de la restauración de un respaldo: antes que cualquier otra interpretación del texto
     if (msg.text && borradoTotal && await borradoTotal.manejarTexto(msg)) {
+      return;
+    }
+
+    // El monto de un respaldo de ingreso que no se pudo leer
+    if (msg.text && !msg.reply_to_message && respaldosIngreso && await respaldosIngreso.manejarTexto(msg)) {
       return;
     }
 
@@ -1079,6 +1095,11 @@ function configurarManejadores() {
 
     // Botones de /limpiar
     if (limpiar && await limpiar.manejarCallback(cb, chatId, data)) {
+      return;
+    }
+
+    // Botones de los respaldos de ingresos y de «usar el último sueldo como ingreso base»
+    if (respaldosIngreso && await respaldosIngreso.manejarCallback(cb, chatId, data)) {
       return;
     }
 
@@ -3236,6 +3257,15 @@ function textoResumenPlan(r) {
 async function responderPlan(chatId) {
   try {
     const { resumen } = await obtenerPlan();
+    // Si el mes no tiene ingresos pero hay un último sueldo, se sugiere usarlo como ingreso base
+    const sinIngresos = resumen.alertas.some(a => a.codigo === 'sin_ingresos');
+    const sueldo = sinIngresos ? (await ultimosIngresos()).sueldo : null;
+    if (sueldo) {
+      await enviar(chatId, `${textoResumenPlan(resumen)}\n\n${esc(preguntaIngresoBase(sueldo))}`, {
+        reply_markup: { inline_keyboard: [[{ text: 'Usar como ingreso base', callback_data: 'rib_x' }], [{ text: 'Cerrar', callback_data: 'cerrar_x' }]] }
+      });
+      return;
+    }
     await enviar(chatId, textoResumenPlan(resumen));
   } catch (error) {
     console.error('Error al calcular el plan de ahorro:', error.code ?? error.name);
@@ -3538,7 +3568,7 @@ async function cancelarTodo(chatId) {
       if (tx.messageId) await bot.editMessageReplyMarkup({ inline_keyboard: [] }, { chat_id: chatId, message_id: tx.messageId }).catch(() => {});
       flujos++;
     }
-    for (const modulo of [cuotas, cuotasGestion, deudas, editarCuenta, admin, borradoTotal, cargasBot]) {
+    for (const modulo of [cuotas, cuotasGestion, deudas, editarCuenta, admin, borradoTotal, cargasBot, respaldosIngreso]) {
       flujos += (await modulo?.cancelarFlujo?.(chatId)) ?? 0;
     }
 
