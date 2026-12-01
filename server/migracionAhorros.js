@@ -104,6 +104,25 @@ async function indiceHuella(q, motor) {
   if (traspaso.length === 0) await q('CREATE INDEX idx_movimientos_traspaso ON movimientos (traspaso_id)');
 }
 
+/**
+ * Cómo se ve «sin fecha» sin comparar un DATE/DATETIME con ''.
+ * En MariaDB estricto `columna = ''` aborta el arranque (ER_TRUNCATED_WRONG_VALUE).
+ * Si la columna todavía es texto, el vacío pasa a NULL y después solo se mira IS NULL.
+ */
+async function condicionFechaVacia(q, motor, tabla, columna) {
+  if (motor !== 'mariadb') return `(${columna} IS NULL OR ${columna} = '')`;
+  const { filas } = await q(
+    `SELECT DATA_TYPE AS tipo FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`,
+    [tabla, columna]
+  );
+  const fila = filas[0] ?? {};
+  const tipo = String(fila.tipo ?? fila.TIPO ?? fila.DATA_TYPE ?? '').toLowerCase();
+  const esFecha = !tipo || tipo === 'date' || tipo === 'datetime' || tipo === 'timestamp';
+  if (!esFecha) await q(`UPDATE ${tabla} SET ${columna} = NULL WHERE ${columna} = ''`);
+  return `${columna} IS NULL`;
+}
+
 async function sembrar(q, motor) {
   const ignore = motor === 'sqlite' ? 'INSERT OR IGNORE' : 'INSERT IGNORE';
   const insertarCuenta = async (nombre, tipo) => {
@@ -116,9 +135,9 @@ async function sembrar(q, motor) {
   };
   await insertarCuenta(NOMBRE_DISPONIBLE, 'cuenta_vista');
   await insertarCuenta(NOMBRE_AHORRO, 'ahorro');
+  const sinFecha = await condicionFechaVacia(q, motor, 'cuentas', 'historial_desde');
   await q(
-    `UPDATE cuentas SET historial_desde = ?
-     WHERE nombre IN (?, ?) AND (historial_desde IS NULL OR historial_desde = '')`,
+    `UPDATE cuentas SET historial_desde = ? WHERE nombre IN (?, ?) AND ${sinFecha}`,
     [HISTORIAL_MP, NOMBRE_DISPONIBLE, NOMBRE_AHORRO]
   );
   for (const alias of ALIAS_INICIALES) {
@@ -133,29 +152,44 @@ async function sembrar(q, motor) {
   }
 }
 
-/** La llama el arranque de cada motor. Idempotente. */
+async function paso(nombre, tabla, columna, fn) {
+  console.log(`Migración: ${nombre} (${tabla}.${columna})`);
+  try {
+    await fn();
+  } catch (error) {
+    const envuelto = new Error(`Migración «${nombre}» falló en ${tabla}.${columna}: ${error.message}`);
+    envuelto.code = error.code;
+    throw envuelto;
+  }
+}
+
+/** La llama el arranque de cada motor. Idempotente: un paso ya aplicado no se repite. */
 export async function migrarAhorros(q, motor) {
-  if (motor === 'mariadb') await asegurarTipoMariaDB(q);
   const texto = motor === 'sqlite' ? 'TEXT' : 'VARCHAR(160)';
   const fecha = motor === 'sqlite' ? 'TEXT' : 'DATE';
   const flag = motor === 'sqlite' ? 'INTEGER NOT NULL DEFAULT 0' : 'TINYINT NOT NULL DEFAULT 0';
-  await agregar(q, 'cuentas', motor, [['historial_desde', fecha], ['es_principal', flag]]);
-  await agregar(q, 'movimientos', motor, [
+  if (motor === 'mariadb') await paso('tipo de cuenta ahorro', 'cuentas', 'tipo', () => asegurarTipoMariaDB(q));
+  await paso('columnas de cuentas', 'cuentas', 'historial_desde', () => agregar(q, 'cuentas', motor, [['historial_desde', fecha], ['es_principal', flag]]));
+  await paso('columnas de traspaso', 'movimientos', 'traspaso_id', () => agregar(q, 'movimientos', motor, [
     ['traspaso_id', motor === 'sqlite' ? 'TEXT' : 'VARCHAR(36)'],
     ['estado_calce', motor === 'sqlite' ? 'TEXT' : 'VARCHAR(20)'],
     ['hora', motor === 'sqlite' ? 'TEXT' : 'VARCHAR(5)'],
     ['huella', texto]
-  ]);
-  const espera = await columnas(q, 'movimientos_en_espera', motor);
-  if (!espera.includes('datos')) await q('ALTER TABLE movimientos_en_espera ADD COLUMN datos TEXT');
-  for (const sql of tablas(motor)) await q(sql);
-  await indiceHuella(q, motor);
-  await sembrar(q, motor);
-  await agregar(q, 'movimientos', motor, [['duplicado_de', 'INTEGER']]);
+  ]));
+  await paso('datos de espera', 'movimientos_en_espera', 'datos', async () => {
+    const espera = await columnas(q, 'movimientos_en_espera', motor);
+    if (!espera.includes('datos')) await q('ALTER TABLE movimientos_en_espera ADD COLUMN datos TEXT');
+  });
+  await paso('tablas de ahorro', 'saldos_ahorro', 'fecha', async () => {
+    for (const sql of tablas(motor)) await q(sql);
+  });
+  await paso('índices de movimientos', 'movimientos', 'huella', () => indiceHuella(q, motor));
+  await paso('sembrar cuentas y preferencias', 'cuentas', 'historial_desde', () => sembrar(q, motor));
+  await paso('duplicado de movimiento', 'movimientos', 'duplicado_de', () => agregar(q, 'movimientos', motor, [['duplicado_de', 'INTEGER']]));
   const pk = motor === 'sqlite' ? 'INTEGER PRIMARY KEY AUTOINCREMENT' : 'INT PRIMARY KEY AUTO_INCREMENT';
   const engine = motor === 'sqlite' ? '' : ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci';
   const largo = motor === 'sqlite' ? 'TEXT' : 'LONGTEXT';
-  await q(
+  await paso('tabla de sincronizaciones', 'sincronizaciones', 'fecha', () => q(
     `CREATE TABLE IF NOT EXISTS sincronizaciones (
       id ${pk},
       fecha ${motor === 'sqlite' ? 'TEXT' : 'VARCHAR(20)'} NOT NULL,
@@ -168,8 +202,8 @@ export async function migrarAhorros(q, motor) {
       respaldo ${motor === 'sqlite' ? 'TEXT' : 'VARCHAR(200)'},
       creado ${motor === 'sqlite' ? 'INTEGER NOT NULL' : 'BIGINT NOT NULL'}
     )${engine}`
-  );
-  await q(
+  ));
+  await paso('tabla de cartolas postergadas', 'cartolas_postergadas', 'hasta', () => q(
     `CREATE TABLE IF NOT EXISTS cartolas_postergadas (
       archivo_id INTEGER PRIMARY KEY,
       hasta ${motor === 'sqlite' ? 'TEXT' : 'VARCHAR(10)'} NOT NULL,
@@ -177,7 +211,7 @@ export async function migrarAhorros(q, motor) {
       sincronizacion_id INTEGER,
       creado ${motor === 'sqlite' ? 'INTEGER NOT NULL' : 'BIGINT NOT NULL'}
     )${engine}`
-  );
+  ));
 }
 
 /** Tras un borrado total: las cuentas de Mercado Pago y los alias vuelven a crearse si faltan. */

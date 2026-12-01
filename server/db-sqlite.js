@@ -155,7 +155,14 @@ export async function inicializarDB() {
     // Migración: cuentas y tarjetas (origen, cuenta vinculada y nombre para mostrar)
     migrarCuentasTarjetas(database);
     migrarPagosPorPartes(database);
-    migrarTipoAhorro(database);
+    console.log('Migración: tipo de cuenta ahorro (cuentas.tipo)');
+    try {
+      migrarTipoAhorro(database);
+    } catch (error) {
+      const envuelto = new Error(`Migración «tipo de cuenta ahorro» falló en cuentas.tipo: ${error.message}`);
+      envuelto.code = error.code;
+      throw envuelto;
+    }
     const { migrarAhorros } = await import('./migracionAhorros.js');
     await migrarAhorros(async (sql, params = []) => {
       const sentencia = database.prepare(sql);

@@ -665,7 +665,14 @@ if (MOTOR_ELEGIDO === 'mariadb') {
         await migrarEdicionCuentas(connection);
         await migrarCuentasTarjetas(connection);
         await migrarPagosPorPartes(connection);
-        await asegurarClaveCompraCuota(connection);
+        console.log('Migración: clave de compra en cuota (movimientos.compra_cuota_id)');
+        try {
+          await asegurarClaveCompraCuota(connection);
+        } catch (error) {
+          const envuelto = new Error(`Migración «clave de compra en cuota» falló en movimientos.compra_cuota_id: ${error.message}`);
+          envuelto.code = error.code;
+          throw envuelto;
+        }
         const { migrarAhorros } = await import('./migracionAhorros.js');
         await migrarAhorros(async (sql, params = []) => {
           const [resultado] = await connection.query(sql, params);
