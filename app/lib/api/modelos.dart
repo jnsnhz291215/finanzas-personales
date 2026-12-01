@@ -331,9 +331,13 @@ class Compra {
     this.deCartola = false,
     this.cuotasDetalle = const [],
     this.datoClave,
+    this.notaContador,
   });
 
   final int id;
+
+  /// Cuando la cuota x/y de la cartola y los pagos encontrados no coinciden: se usa la de la cartola y esta nota lo explica.
+  final String? notaContador;
 
   /// «Dato clave a buscar» (por ejemplo «Vivian»): al calzar pagos se buscan primero los movimientos cuya glosa o destinatario lo contenga.
   final String? datoClave;
@@ -373,6 +377,7 @@ class Compra {
         grupoId: j['grupo_id'] == null ? null : _int(j['grupo_id']),
         deCartola: j['de_cartola'] == true,
         datoClave: _txt(j['dato_clave']),
+        notaContador: _txt(j['nota_contador']),
         cuotasDetalle: _lista(j['cuotas_detalle']).map(CuotaDetalle.fromJson).toList(),
       );
 }

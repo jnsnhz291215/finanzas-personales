@@ -2,8 +2,8 @@
  * Las compras en cuotas que traen las cartolas de una tarjeta de crédito se convierten en pagos por partes (modalidad cuota_fija): descripción, valor de la
  * cuota, total de cuotas, cuota actual y tarjeta (compras_cuotas.cuenta_id). La misma compra en varias cartolas (cuota 1, 2, 3...) es UNA sola fila que avanza.
  *
- * El contador de cuotas pagadas NO es la cuota más alta que se ve: son las cuotas cuya cartola ya tiene su pago registrado (ver estadoCuotas.js). Una cuota
- * recién leída queda facturada (sin vencer o impaga) hasta que se encuentra el pago de su cartola.
+ * El contador de cuotas pagadas sale de una sola función (contadorDeCompra, en estadoCuotas.js): la cuota x/y más alta que traen las cartolas de la compra o, si
+ * fuera mayor, las cuotas con su pago encontrado. El nombre que se muestra es la glosa limpia («Apple.com/cl»); la glosa original se guarda aparte para calzar.
  * Cada movimiento de la cartola queda ligado a su compra (compra_cuota_id y numero_cuota), así no cuenta dos veces en el plan. Sincronizar no recalcula el
  * contador de estas compras (lo mandan las cartolas).
  */
@@ -40,7 +40,7 @@ export async function registrarCuotasDeCartola({ cuenta, movimientos, sinVencer 
   if (candidatos.length === 0) return salida;
 
   const [compras] = await query(
-    'SELECT id, alias, alias_cartola, acreedor, monto_cuota, total_cuotas, cuotas_pagadas FROM compras_cuotas WHERE cuenta_id = ?', [cuenta.id]
+    'SELECT id, alias, alias_cartola, glosa_original, acreedor, monto_cuota, total_cuotas, cuotas_pagadas FROM compras_cuotas WHERE cuenta_id = ?', [cuenta.id]
   );
   const [todas] = await query('SELECT id, alias, monto_cuota, acreedor FROM compras_cuotas');
   const acreedor = String(cuenta.titular || cuenta.nombre_mostrar || cuenta.nombre).slice(0, 100);
@@ -58,9 +58,9 @@ export async function registrarCuotasDeCartola({ cuenta, movimientos, sinVencer 
       } else {
         const alias = aliasDisponible(nombreDeCompraDesdeGlosa(m.descripcion), monto, todas.filter(c => String(c.acreedor).toLowerCase() === acreedor.toLowerCase()));
         const [r] = await query(
-          `INSERT INTO compras_cuotas (alias, alias_cartola, acreedor, monto_cuota, total_cuotas, cuotas_pagadas, fecha_inicio, terminada, cuenta_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [alias, glosa.slice(0, 100), acreedor, monto, total, 0, fechaInicioEstimada(m.fecha, actual), 0, cuenta.id]
+          `INSERT INTO compras_cuotas (alias, alias_cartola, glosa_original, acreedor, monto_cuota, total_cuotas, cuotas_pagadas, fecha_inicio, terminada, cuenta_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [alias, glosa.slice(0, 100), String(m.descripcion ?? '').replace(/\s+/g, ' ').trim().slice(0, 255) || null, acreedor, monto, total, 0, fechaInicioEstimada(m.fecha, actual), 0, cuenta.id]
         );
         compra = { id: Number(r.insertId), alias, alias_cartola: glosa, acreedor, monto_cuota: monto, total_cuotas: total, cuotas_pagadas: 0 };
         compras.push(compra);

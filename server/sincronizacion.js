@@ -1460,9 +1460,9 @@ async function correccionesDeCartolas({ problemas, modo, cambios }) {
   const aplicar = modo === 'aplicar';
   const r = await ejecutarCorrecciones({ aplicar });
   const estado = aplicar ? 'aplicado' : 'pendiente';
-  const hay = r.tarjeta.archivos > 0 || r.pagos.encontrados > 0 || r.esperas.encontrados > 0 || r.credito.creadas > 0 || r.credito.vinculadas > 0 || (aplicar ? r.cuotas.creadas + r.cuotas.actualizadas + r.cuotas.ligados : r.cuotas.movimientos) > 0;
+  const hay = r.tarjeta.archivos > 0 || r.pagos.encontrados > 0 || r.esperas.encontrados > 0 || r.comprasDeCartola.contadores.length > 0 || r.comprasDeCartola.nombres.length > 0 || r.credito.creadas > 0 || r.credito.vinculadas > 0 || (aplicar ? r.cuotas.creadas + r.cuotas.actualizadas + r.cuotas.ligados : r.cuotas.movimientos) > 0;
   if (!hay) return;
-  const [, lineaPagos, lineaCredito, lineaEsperas, lineaCuotas] = lineasDeCorrecciones(r);
+  const [, lineaPagos, lineaCredito, lineaEsperas, lineaCuotas, lineaCompras] = lineasDeCorrecciones(r);
   if (r.tarjeta.archivos > 0) {
     problemas.push(problemaBase({
       tipo: 'correccion', origen: 'cartola', mensaje: `${r.tarjeta.archivos} cartola(s) estaban en otra cuenta; ${r.tarjeta.movimientos} movimientos pasan a la tarjeta con esos últimos 4`,
@@ -1482,6 +1482,12 @@ async function correccionesDeCartolas({ problemas, modo, cambios }) {
       por_que: 'La cartola trae los datos de la cuenta (cupo, titular, saldos) pero la tarjeta no tenía cuenta vinculada', accion_sugerida: 'Crear la cuenta de crédito automática y vincularla', estado
     }));
   }
+  if (r.comprasDeCartola.contadores.length > 0 || r.comprasDeCartola.nombres.length > 0) {
+    problemas.push(problemaBase({
+      tipo: 'correccion', origen: 'cartola', mensaje: lineaCompras, que_no_cuadra: 'El contador o el nombre de una compra en cuotas de cartola no sale de las cartolas',
+      por_que: 'El contador es la cuota x/y más alta de las cartolas (o los pagos encontrados, si fueran más) y el nombre es la glosa sin «tasa int», porcentajes ni «cuota x/y»', accion_sugerida: 'Recalcular el contador y limpiar el nombre', estado
+    }));
+  }
   if (r.esperas.encontrados > 0) {
     problemas.push(problemaBase({
       tipo: 'correccion', origen: 'cartola', mensaje: lineaEsperas, que_no_cuadra: 'Abonos de una tarjeta de crédito esperando una respuesta',
@@ -1497,6 +1503,7 @@ async function correccionesDeCartolas({ problemas, modo, cambios }) {
   if (!aplicar) return;
   for (const d of r.tarjeta.detalle) cambios.push({ tipo: 'correccion_tarjeta', ruta: d.ruta, archivo_id: d.archivo_id, de: d.de, a: d.a });
   if (r.pagos.ids.length > 0) cambios.push({ tipo: 'correccion_pagos', ids: r.pagos.ids });
+  for (const n of r.comprasDeCartola.nombres) cambios.push({ tipo: 'correccion_nombre_cuota', compra_id: n.id, antes: n.antes });
   if (r.credito.tarjetasVinculadas.length > 0 || r.credito.ids.length > 0) cambios.push({ tipo: 'correccion_credito', tarjetas: r.credito.tarjetasVinculadas, cuentas: r.credito.ids });
   if (r.cuotas.creadasIds.length > 0 || r.cuotas.movimientosLigados.length > 0) {
     cambios.push({ tipo: 'correccion_cuotas', compras: r.cuotas.creadasIds, movimientos: r.cuotas.movimientosLigados });
@@ -1644,6 +1651,8 @@ export async function deshacerSincronizacion(id) {
     } else if (c.tipo === 'correccion_tarjeta') {
       await query('UPDATE movimientos SET cuenta_id = ? WHERE importado_de = ? AND cuenta_id = ?', [c.de, c.ruta, c.a]);
       await query('UPDATE archivos_importados SET cuenta_id = ? WHERE id = ?', [c.de, c.archivo_id]);
+    } else if (c.tipo === 'correccion_nombre_cuota') {
+      await query('UPDATE compras_cuotas SET alias = ? WHERE id = ?', [c.antes, c.compra_id]);
     } else if (c.tipo === 'correccion_credito') {
       // Las tarjetas vuelven a quedar sin cuenta y las cuentas de crédito que se crearon se quitan (no tienen movimientos propios)
       if (c.tarjetas?.length) await query(`UPDATE cuentas SET cuenta_vinculada_id = NULL WHERE id IN (${c.tarjetas.map(() => '?').join(', ')})`, c.tarjetas);

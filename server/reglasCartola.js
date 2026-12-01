@@ -30,6 +30,9 @@ export function cuotaDe(mov) {
  */
 export function glosaNormalizada(texto) {
   return normalizar(texto ?? '')
+    // «TASA INT 2,5%» y los porcentajes cambian de un mes a otro: no son parte de la compra
+    .replace(/\btasa\s+int(?:eres(?:es)?)?\b\.?/g, ' ')
+    .replace(/%/g, ' ')
     .replace(/\b(?:cuota|cta\.?)\s*0?\d{1,2}\s*(?:de|\/)\s*0?\d{1,2}\b/g, ' ')
     .replace(/\b0?\d{1,2}\s*de\s*0?\d{1,2}\s*cuotas?\b/g, ' ')
     .replace(/\bc?0?\d{1,2}\s*\/\s*0?\d{1,2}(?:\s*\/\s*\d{2,4})?\b/g, ' ')
@@ -50,8 +53,26 @@ export function glosaVisible(texto) {
 
 /** Un nombre legible para la compra: la glosa original sin el número de cuota, en minúsculas con la primera en mayúscula */
 export function nombreDeCompraDesdeGlosa(texto) {
-  const g = glosaNormalizada(texto);
-  return g ? g[0].toUpperCase() + g.slice(1) : 'Compra en cuotas';
+  return nombreLimpio(texto) || 'Compra en cuotas';
+}
+
+/**
+ * El nombre que se muestra de una compra que viene de una cartola: la glosa sin «tasa int», porcentajes, «cuota x/y», números sueltos ni espacios repetidos, con la
+ * primera letra de cada palabra en mayúscula («APPLE.COM/CL 02/12» -> «Apple.com/cl», «SANDOS GAMING STORE TASA INT 0,0%» -> «Sandos Gaming Store»). La glosa original
+ * se guarda aparte (compras_cuotas.glosa_original) y es la que calza con las cartolas.
+ */
+export function nombreLimpio(texto) {
+  const limpio = String(texto ?? '')
+    .replace(/\btasa\s+int(?:eres(?:es)?)?\b\.?\s*(?:[\d.,]+\s*%?)?/gi, ' ')
+    .replace(/\d+(?:[.,]\d+)?\s*%/g, ' ')
+    .replace(/\b(?:cuota|cta\.?)\s*0?\d{1,2}\s*(?:de|\/)\s*0?\d{1,2}\b/gi, ' ')
+    .replace(/\b0?\d{1,2}\s*de\s*0?\d{1,2}\s*cuotas?\b/gi, ' ')
+    .replace(/\bc?0?\d{1,2}\s*\/\s*0?\d{1,2}(?:\s*\/\s*\d{2,4})?(?![\w/])/gi, ' ')
+    .replace(/(^|\s)[\d$.,:;*#()\-_/%]+(?=\s|$)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s.,;:\-_/*#]+|[\s.,;:\-_/*#]+$/g, '')
+    .toLowerCase();
+  return limpio.split(' ').filter(Boolean).map(p => p[0].toUpperCase() + p.slice(1)).join(' ').slice(0, 100);
 }
 
 /**

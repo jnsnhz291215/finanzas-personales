@@ -163,6 +163,15 @@ export async function inicializarDB() {
       envuelto.code = error.code;
       throw envuelto;
     }
+    console.log('Migración: glosa original de la compra en cuotas (compras_cuotas.glosa_original)');
+    try {
+      const columnas = database.prepare('PRAGMA table_info(compras_cuotas)').all().map(c => c.name);
+      if (!columnas.includes('glosa_original')) database.exec('ALTER TABLE compras_cuotas ADD COLUMN glosa_original TEXT');
+    } catch (error) {
+      const envuelto = new Error(`Migración «glosa original de la compra en cuotas» falló en compras_cuotas.glosa_original: ${error.message}`);
+      envuelto.code = error.code;
+      throw envuelto;
+    }
     console.log('Migración: pagos de gastos fijos por mes (fijos_pagos)');
     try {
       migrarPagosDeFijos(database);

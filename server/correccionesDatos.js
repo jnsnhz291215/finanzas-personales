@@ -146,7 +146,61 @@ export async function crearCuentasDeCredito({ aplicar = true } = {}) {
   return { ...salida, ...(await sincronizarTodasLasCuentasDeCredito({ aplicar })) };
 }
 
-/** Las cuatro, en orden (primero la tarjeta correcta, después el tipo de movimiento, las cuotas y al final la cuenta de crédito) */
+/**
+ * 5. Las compras en cuotas que salen de una cartola, ya existentes: recalcula su contador con la misma función que usan las cargas (la cuota x/y más alta de las cartolas
+ * o, si fuera mayor, las cuotas con pago encontrado; así el x/N, la barra, «pagado» y «se debe» no se contradicen), guarda su glosa original y limpia el nombre que se
+ * muestra («tasa int», porcentajes, «cuota x/y» y espacios repetidos; con la primera letra en mayúscula). Dos compras con el mismo nombre limpio se distinguen por el
+ * valor de la cuota. Lo que el usuario renombró (nombre_mostrar) no se toca.
+ */
+export async function recalcularComprasDeCartola({ aplicar = true } = {}) {
+  const query = await consulta();
+  const { estadoDeCompra, recalcularContador } = await import('./estadoCuotas.js');
+  const { nombreDeCompraDesdeGlosa } = await import('./reglasCartola.js');
+  const { aliasDisponible } = await import('./cuotas.js');
+  const [compras] = await query(
+    'SELECT id, alias, glosa_original, acreedor, monto_cuota, total_cuotas, cuotas_pagadas, terminada FROM compras_cuotas WHERE cuenta_id IS NOT NULL ORDER BY id'
+  );
+  const [todas] = await query('SELECT id, alias, acreedor FROM compras_cuotas');
+  const alias = new Map(todas.map(c => [Number(c.id), { alias: c.alias, acreedor: String(c.acreedor).toLowerCase() }]));
+  const salida = { revisadas: compras.length, contadores: [], nombres: [], glosas: 0 };
+
+  for (const c of compras) {
+    const id = Number(c.id);
+    let original = c.glosa_original;
+    if (!original) {
+      const [mov] = await query('SELECT descripcion FROM movimientos WHERE compra_cuota_id = ? ORDER BY fecha, id LIMIT 1', [id]);
+      original = mov[0]?.descripcion ? String(mov[0].descripcion).replace(/\s+/g, ' ').trim().slice(0, 255) : null;
+      if (original) {
+        salida.glosas++;
+        if (aplicar) await query('UPDATE compras_cuotas SET glosa_original = ? WHERE id = ?', [original, id]);
+      }
+    }
+
+    // El nombre que se muestra
+    const limpio = nombreDeCompraDesdeGlosa(original ?? c.alias);
+    const otras = [...alias.entries()].filter(([otroId, o]) => otroId !== id && o.acreedor === String(c.acreedor).toLowerCase()).map(([, o]) => ({ alias: o.alias }));
+    const objetivo = aliasDisponible(limpio, c.monto_cuota, otras);
+    if (objetivo !== c.alias) {
+      salida.nombres.push({ id, antes: c.alias, despues: objetivo });
+      alias.get(id).alias = objetivo;
+      if (aplicar) await query('UPDATE compras_cuotas SET alias = ?, actualizado_en = CURRENT_TIMESTAMP WHERE id = ?', [objetivo, id]);
+    }
+
+    // El contador
+    if (aplicar) {
+      const r = await recalcularContador(id);
+      if (r && r.antes !== r.despues) salida.contadores.push({ id, antes: r.antes, despues: r.despues, terminada: Boolean(c.terminada) });
+    } else {
+      const e = await estadoDeCompra(id);
+      if (e?.deCartola && Math.min(Number(c.total_cuotas), e.contador.pagadas) !== Number(c.cuotas_pagadas)) {
+        salida.contadores.push({ id, antes: Number(c.cuotas_pagadas), despues: Math.min(Number(c.total_cuotas), e.contador.pagadas), terminada: Boolean(c.terminada) });
+      }
+    }
+  }
+  return salida;
+}
+
+/** Las cinco, en orden (primero la tarjeta correcta, después el tipo de movimiento, las cuotas y al final la cuenta de crédito) */
 export async function ejecutarCorrecciones({ aplicar = true } = {}) {
   const tarjeta = await reasignarTarjetaDeCartolas({ aplicar });
   const pagos = await corregirPagosTarjeta({ aplicar });
@@ -155,7 +209,8 @@ export async function ejecutarCorrecciones({ aplicar = true } = {}) {
   const { aceptarPagosDeTarjeta } = await import('./cargas/revision.js');
   const esperas = await aceptarPagosDeTarjeta({ aplicar });
   const credito = await crearCuentasDeCredito({ aplicar });
-  return { aplicado: aplicar, tarjeta, pagos, cuotas, esperas, credito };
+  const comprasDeCartola = await recalcularComprasDeCartola({ aplicar });
+  return { aplicado: aplicar, tarjeta, pagos, cuotas, esperas, credito, comprasDeCartola };
 }
 
 /** El resultado en líneas de texto plano */
@@ -168,6 +223,7 @@ export function lineasDeCorrecciones(r) {
     `Abonos de tarjeta de crédito en espera (preguntas pendientes)${verbo}: ${r.esperas.encontrados}, ${r.aplicado ? `cerrados guardándolos como pago_tarjeta: ${r.esperas.aceptados}` : 'se guardarían como pago_tarjeta'}`,
     r.aplicado
       ? `Pagos por partes de cuotas de cartola: ${r.cuotas.creadas} creados, ${r.cuotas.actualizadas} actualizados, ${r.cuotas.ligados} movimientos ligados`
-      : `Cargos en cuotas de tarjeta que se convertirían en pagos por partes${verbo}: ${r.cuotas.movimientos}`
+      : `Cargos en cuotas de tarjeta que se convertirían en pagos por partes${verbo}: ${r.cuotas.movimientos}`,
+    `Compras en cuotas de cartola${verbo}: ${r.comprasDeCartola.revisadas} revisadas, ${r.comprasDeCartola.contadores.length} contadores ${r.aplicado ? 'recalculados' : 'por recalcular'}, ${r.comprasDeCartola.nombres.length} nombres ${r.aplicado ? 'limpiados' : 'por limpiar'}`
   ];
 }

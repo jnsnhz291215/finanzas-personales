@@ -18,7 +18,7 @@ async function consulta() {
 }
 
 const COLUMNAS = `id, alias, alias_cartola, nombre_mostrar, grupo_id, acreedor, monto_total, monto_cuota, total_cuotas,
-  cuotas_pagadas, fecha_inicio, dia_pago, terminada, activa, cuenta_id, dato_clave`;
+  cuotas_pagadas, fecha_inicio, dia_pago, terminada, activa, cuenta_id, dato_clave, glosa_original`;
 
 function normalizarFila(f) {
   return {
@@ -42,9 +42,20 @@ export async function pagosRealesPorCompra() {
   return new Map(filas.map(f => [Number(f.compra_cuota_id), Number(f.total)]));
 }
 
+// El contador de las compras que salen de una cartola se recalcula una vez por proceso (con la misma función que usa cada carga), así un contador viejo no contradice lo pagado
+let contadoresAsegurados = false;
+
 /** Compras en curso (activas y no terminadas); con incluirTerminadas también las terminadas */
 export async function listarCompras({ incluirTerminadas = false } = {}) {
   const query = await consulta();
+  if (!contadoresAsegurados) {
+    contadoresAsegurados = true;
+    try {
+      await (await import('./estadoCuotas.js')).recalcularContadores();
+    } catch (error) {
+      console.error('Error al recalcular los contadores de cuotas:', error.code ?? error.name);
+    }
+  }
   const [filas] = await query(
     `SELECT ${COLUMNAS} FROM compras_cuotas
      WHERE activa = 1 ${incluirTerminadas ? '' : 'AND terminada = 0'}

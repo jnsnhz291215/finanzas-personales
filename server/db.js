@@ -769,6 +769,17 @@ if (MOTOR_ELEGIDO === 'mariadb') {
           envuelto.code = error.code;
           throw envuelto;
         }
+        console.log('Migración: glosa original de la compra en cuotas (compras_cuotas.glosa_original)');
+        try {
+          const [col] = await connection.query(
+            `SELECT COLUMN_NAME AS c FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'compras_cuotas' AND COLUMN_NAME = 'glosa_original'`
+          );
+          if (col.length === 0) await connection.query('ALTER TABLE compras_cuotas ADD COLUMN glosa_original VARCHAR(255) NULL');
+        } catch (error) {
+          const envuelto = new Error(`Migración «glosa original de la compra en cuotas» falló en compras_cuotas.glosa_original: ${error.message}`);
+          envuelto.code = error.code;
+          throw envuelto;
+        }
         console.log('Migración: pagos de gastos fijos por mes (fijos_pagos)');
         try {
           await migrarPagosDeFijos(connection);

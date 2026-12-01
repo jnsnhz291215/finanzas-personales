@@ -369,6 +369,7 @@ function rutasCuotas() {
     for (const c of publicas) {
       const e = await estadoDeCompra(c.id);
       c.de_cartola = Boolean(e?.deCartola);
+      c.nota_contador = e?.contador?.nota ?? null;
       c.cuotas_detalle = (e?.cuotas ?? []).map(q => ({ numero: q.numero, estado: q.estado, fecha_cargo: q.fecha_cargo, vencimiento: q.vencimiento, pago: q.pago ?? null, anterior: q.anterior === true }));
     }
 

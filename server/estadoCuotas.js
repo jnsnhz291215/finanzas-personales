@@ -9,7 +9,9 @@
  *   futura               todavía no se factura.
  *   sin_cartola          está entre dos cuotas que sí aparecen, pero ninguna cartola cargada la trae (hay que subir esa cartola).
  *
- * El contador `cuotas_pagadas` es la cantidad de cuotas pagadas según esto (los pagos encontrados), NO la cuota más alta que se ha visto.
+ * El contador `cuotas_pagadas` sale de UNA sola función (contadorDeCompra) y lo usan el contador x/N, la barra, «pagado» y «se debe»: la cuota x/y más alta que traen las
+ * cartolas de esa compra (la cartola es la fuente) o, si fuera mayor, las cuotas con su pago encontrado. Si no coinciden (la cartola trae hasta la 7/12 pero los pagos
+ * encontrados cubren menos), se usa el x de la cartola y queda una nota en el detalle. Cada cuota conserva su estado (pagada, facturada sin vencer, impaga...).
  * Solo se recalcula en las compras que salen de una cartola (compras_cuotas.cuenta_id); las demás llevan su contador a mano.
  */
 
@@ -81,6 +83,23 @@ export function estadosDeCuotas({ total, vistas, hoy = fechaHoySantiago() }) {
 /** Cuántas cuotas están pagadas */
 export const contarPagadas = (estados) => estados.filter(e => e.estado === 'pagada').length;
 
+/**
+ * El contador de una compra que sale de una cartola: { pagadas, hastaCartola, pagosEncontrados, nota }. Pura. `estados` son los de estadosDeCuotas.
+ *  - hastaCartola: la cuota x/y más alta vista en las cartolas.
+ *  - pagosEncontrados: las cuotas con su pago encontrado (más las anteriores a la primera cartola).
+ *  - pagadas: la mayor de las dos (nunca pasa del total). Si no coinciden, `nota` lo explica.
+ */
+export function contadorDeCompra({ total, estados }) {
+  const vistas = estados.filter(e => e.fecha_cargo).map(e => Number(e.numero));
+  const hastaCartola = vistas.length ? Math.max(...vistas) : 0;
+  const pagosEncontrados = contarPagadas(estados);
+  const pagadas = Math.min(Number(total), Math.max(hastaCartola, pagosEncontrados));
+  const nota = hastaCartola > 0 && pagosEncontrados !== hastaCartola
+    ? `La cartola trae hasta la cuota ${hastaCartola}/${total}${pagosEncontrados < hastaCartola ? `, pero los pagos encontrados cubren ${pagosEncontrados}` : `, y los pagos encontrados cubren ${pagosEncontrados}`}: se usa la de la cartola.`
+    : null;
+  return { pagadas, hastaCartola, pagosEncontrados, nota };
+}
+
 /** Las cuotas que faltan entre dos que sí aparecen (para decirlo: «aparece la 2/12 y la 4/12 pero no la 3/12») */
 export function numerosFaltantes(numeros) {
   const lista = [...new Set(numeros.map(Number))].sort((a, b) => a - b);
@@ -116,7 +135,8 @@ export async function estadoDeCompra(compraId, hoy = fechaHoySantiago()) {
     numero: Number(f.numero_cuota), fecha: dia(f.fecha), vencimiento: f.vencimiento, facturacion: f.facturacion,
     pago_fecha: f.pago_fecha, pago_movimiento_id: f.pago_movimiento_id === null ? null : Number(f.pago_movimiento_id), pago_origen: f.pago_origen
   }));
-  return { deCartola: true, cuotas: estadosDeCuotas({ total: Number(compra.total_cuotas), vistas, hoy }) };
+  const estados = estadosDeCuotas({ total: Number(compra.total_cuotas), vistas, hoy });
+  return { deCartola: true, cuotas: estados, contador: contadorDeCompra({ total: Number(compra.total_cuotas), estados }) };
 }
 
 /**
@@ -130,11 +150,11 @@ export async function recalcularContador(compraId, hoy = fechaHoySantiago()) {
   const [filas] = await query('SELECT total_cuotas, cuotas_pagadas FROM compras_cuotas WHERE id = ?', [compraId]);
   const total = Number(filas[0].total_cuotas);
   const antes = Number(filas[0].cuotas_pagadas);
-  const despues = Math.min(total, contarPagadas(estado.cuotas));
+  const despues = Math.min(total, estado.contador.pagadas);
   if (despues !== antes) {
     await query('UPDATE compras_cuotas SET cuotas_pagadas = ?, terminada = ?, actualizado_en = CURRENT_TIMESTAMP WHERE id = ?', [despues, despues >= total ? 1 : 0, compraId]);
   }
-  return { antes, despues };
+  return { antes, despues, nota: estado.contador.nota };
 }
 
 /** Recalcula el contador de todas las compras que salen de una cartola. Devuelve cuántas cambiaron: [{ id, antes, despues }] */

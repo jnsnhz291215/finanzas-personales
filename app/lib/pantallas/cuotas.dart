@@ -225,6 +225,15 @@ class _FilaCompra extends ConsumerWidget {
       childrenPadding: const EdgeInsets.only(bottom: 8),
       title: cabecera,
       children: [
+        if (compra.notaContador != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Padding(padding: EdgeInsets.only(top: 2), child: FaIcon(FontAwesomeIcons.circleInfo, size: 13)),
+              const SizedBox(width: 8),
+              Expanded(child: Text(compra.notaContador!, style: tema.textTheme.bodySmall)),
+            ]),
+          ),
         Wrap(spacing: 6, runSpacing: 6, children: [for (final q in compra.cuotasDetalle) _ChipCuota(cuota: q, total: compra.totalCuotas)]),
       ],
     );

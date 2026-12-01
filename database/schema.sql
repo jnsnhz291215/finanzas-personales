@@ -131,6 +131,7 @@ CREATE TABLE IF NOT EXISTS compras_cuotas (
   fecha_inicio DATE NULL,
   dia_pago TINYINT NULL,
   dato_clave VARCHAR(100) NULL,
+  glosa_original VARCHAR(255) NULL,
   terminada BOOLEAN NOT NULL DEFAULT FALSE,
   activa BOOLEAN NOT NULL DEFAULT TRUE,
   creado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
