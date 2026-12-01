@@ -450,6 +450,7 @@ export function crearCartolas(ctx) {
           esEstadoTarjeta: Boolean(analisis.esEstadoTarjeta),
           vencimiento: analisis.vencimiento ?? null,
           facturacion: analisis.facturacion ?? null,
+          datosCuenta: analisis.datosCuenta ?? null,
           movimientos: analisis.movimientos,
           estado: 'pendiente',
           importados: 0,
@@ -939,6 +940,7 @@ export function crearCartolas(ctx) {
         movimientos: item.movimientos,
         vencimiento: item.vencimiento ?? null,
         facturacion: item.facturacion ?? null,
+        datosCuenta: item.datosCuenta ?? null,
         // Una cartola que todavía no vence está facturada, no pagada: su cuota no cuenta como pagada
         sinVencer: cartolaSinVencer({ esEstadoTarjeta: item.esEstadoTarjeta, vencimiento: item.vencimiento, facturacion: item.facturacion, movimientos: item.movimientos }, fechaHoySantiago()).sinVencer
       });
@@ -1194,6 +1196,7 @@ export function crearCartolas(ctx) {
           movimientos: pendiente.movimientos,
           vencimiento: pendiente.vencimiento ?? null,
           facturacion: pendiente.facturacion ?? null,
+          datosCuenta: pendiente.datosCuenta ?? null,
           sinVencer: cartolaSinVencer({ esEstadoTarjeta: pendiente.esEstadoTarjeta, vencimiento: pendiente.vencimiento, facturacion: pendiente.facturacion, movimientos: pendiente.movimientos }, fechaHoySantiago()).sinVencer
         });
         await editar(`Importé ${importados} movimientos en <b>${esc(cuenta.nombre)}</b>.${textoDuplicados(duplicados)}`, { chat_id: chatId, message_id: messageId });

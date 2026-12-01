@@ -66,7 +66,7 @@ async function consulta() {
 async function cuentasActivas() {
   const query = await consulta();
   const [filas] = await query(
-    'SELECT id, nombre, banco, tipo, ultimos4, ultimos4_cuenta, titular FROM cuentas WHERE activa = 1 ORDER BY nombre'
+    "SELECT id, nombre, banco, tipo, ultimos4, ultimos4_cuenta, titular FROM cuentas WHERE activa = 1 AND tipo <> 'cuenta_credito' ORDER BY nombre"
   );
   return filas.map(c => ({ ...c, id: Number(c.id) }));
 }

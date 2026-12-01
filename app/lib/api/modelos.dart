@@ -617,7 +617,35 @@ const tiposDeTarjeta = {
   'tarjeta_debito': 'Tarjeta de débito',
 };
 
-String etiquetaDeTipo(String? tipo) => tiposDeCuenta[tipo] ?? tiposDeTarjeta[tipo] ?? (tipo == 'efectivo' ? 'Efectivo' : (tipo ?? ''));
+String etiquetaDeTipo(String? tipo) =>
+    tiposDeCuenta[tipo] ?? tiposDeTarjeta[tipo] ?? (tipo == 'efectivo' ? 'Efectivo' : (tipo == 'cuenta_credito' ? 'Cuenta de crédito' : (tipo ?? '')));
+
+/// El cupo y los saldos de la cartola más reciente de una cuenta de crédito.
+class CreditoInfo {
+  const CreditoInfo({this.cupoTotal, this.cupoUtilizado, this.cupoDisponible, this.montoFacturado, this.fechaFacturacion, this.fechaVencimiento});
+
+  final num? cupoTotal;
+  final num? cupoUtilizado;
+  final num? cupoDisponible;
+  final num? montoFacturado;
+  final String? fechaFacturacion;
+  final String? fechaVencimiento;
+
+  bool get vacio => cupoTotal == null && cupoUtilizado == null && cupoDisponible == null && montoFacturado == null;
+
+  static CreditoInfo? desde(Object? j) {
+    if (j is! Map) return null;
+    num? n(Object? v) => v == null ? null : _num(v);
+    return CreditoInfo(
+      cupoTotal: n(j['cupo_total']),
+      cupoUtilizado: n(j['cupo_utilizado']),
+      cupoDisponible: n(j['cupo_disponible']),
+      montoFacturado: n(j['monto_facturado']),
+      fechaFacturacion: _txt(j['fecha_facturacion']),
+      fechaVencimiento: _txt(j['fecha_vencimiento']),
+    );
+  }
+}
 
 /// Una cuenta o una tarjeta de GET /cuentas. Una tarjeta puede estar sola o vinculada a una cuenta; una cuenta trae sus tarjetas en [tarjetas].
 class CuentaItem {
@@ -641,9 +669,17 @@ class CuentaItem {
     this.tarjetas = const [],
     this.esPrincipal = false,
     this.historialDesde,
+    this.credito,
+    this.tarjetasDeOtroOrigen = const [],
   });
 
   final int id;
+
+  /// Cupo y saldos (en una cuenta de crédito, o en la tarjeta vinculada a una).
+  final CreditoInfo? credito;
+
+  /// Las tarjetas vinculadas a esta cuenta que están en otra pestaña (por ejemplo una tarjeta manual con su cuenta de crédito automática).
+  final List<String> tarjetasDeOtroOrigen;
 
   /// El nombre con que se muestra (el de mostrar si lo hay).
   final String nombre;
@@ -696,6 +732,8 @@ class CuentaItem {
       tarjetas: _lista(j['tarjetas']).map(CuentaItem.fromJson).toList(),
       esPrincipal: j['es_principal'] == true,
       historialDesde: _txt(j['historial_desde']),
+      credito: CreditoInfo.desde(j['credito'] ?? vinculada?['credito']),
+      tarjetasDeOtroOrigen: _lista(j['tarjetas_de_otro_origen']).map((t) => '${_txt(t['nombre']) ?? ''}${_txt(t['ultimos4']) == null ? '' : ' ····${_txt(t['ultimos4'])}'}').toList(),
     );
   }
 }
@@ -731,7 +769,7 @@ class CuentasAgrupadas {
     return CuentasAgrupadas(
       manual: GrupoOrigen.fromJson(agrupado['manual']),
       automatico: GrupoOrigen.fromJson(agrupado['automatico']),
-      cuentasParaVincular: _lista(j['cuentas']).where((c) => c['clase'] == 'cuenta' && c['tipo'] != 'efectivo').map(CuentaItem.fromJson).toList(),
+      cuentasParaVincular: _lista(j['cuentas']).where((c) => c['clase'] == 'cuenta' && c['tipo'] != 'efectivo' && c['tipo'] != 'cuenta_credito').map(CuentaItem.fromJson).toList(),
     );
   }
 }

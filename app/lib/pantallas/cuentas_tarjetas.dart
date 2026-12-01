@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/api_error.dart';
 import '../api/modelos.dart';
 import '../estado/proveedores.dart';
+import '../formato.dart';
 import '../ui/shell.dart';
 import '../ui/widgets.dart';
 
@@ -113,7 +114,24 @@ class _TarjetaCuenta extends StatelessWidget {
 enum _Accion { editar, vincular, desvincular, borrar, principal }
 
 bool _puedeSerPrincipal(CuentaItem item) =>
-    !item.esTarjeta && item.tipo != 'ahorro' && item.tipo != 'cuenta_ahorro' && item.tipo != 'efectivo';
+    !item.esTarjeta && item.tipo != 'ahorro' && item.tipo != 'cuenta_ahorro' && item.tipo != 'efectivo' && item.tipo != 'cuenta_credito';
+
+/// El cupo, el saldo y las fechas de la cartola más reciente, en una o dos líneas (vacío si la cartola no los trajo).
+List<String> _lineasDeCredito(CreditoInfo? c) {
+  if (c == null || c.vacio) return const [];
+  return [
+    [
+      if (c.cupoTotal != null) 'Cupo ${clp(c.cupoTotal!)}',
+      if (c.cupoUtilizado != null) 'utilizado ${clp(c.cupoUtilizado!)}',
+      if (c.cupoDisponible != null) 'disponible ${clp(c.cupoDisponible!)}',
+    ].join(' · '),
+    [
+      if (c.montoFacturado != null) 'Facturado ${clp(c.montoFacturado!)}',
+      if (c.fechaFacturacion != null) 'facturación ${fechaCL(c.fechaFacturacion!)}',
+      if (c.fechaVencimiento != null) 'vence ${fechaCL(c.fechaVencimiento!)}',
+    ].join(' · '),
+  ].where((l) => l.isNotEmpty).toList();
+}
 
 class _FilaItem extends ConsumerWidget {
   const _FilaItem({required this.item, required this.datos, this.mostrarVinculo = false});
@@ -133,6 +151,8 @@ class _FilaItem extends ConsumerWidget {
       if (mostrarVinculo && item.cuentaVinculadaNombre != null) 'vinculada a ${item.cuentaVinculadaNombre}',
     ].join(' · ');
     final sugerida = item.esTarjeta && item.cuentaVinculadaId == null && item.sugeridaCuentaId != null;
+    // Una cuenta de crédito (o la tarjeta vinculada a una) muestra su cupo y sus saldos
+    final credito = _lineasDeCredito(item.credito);
 
     return Column(children: [
       ListTile(
@@ -147,7 +167,11 @@ class _FilaItem extends ConsumerWidget {
             FaIcon(FontAwesomeIcons.solidStar, size: 12, color: Theme.of(context).colorScheme.primary),
           ],
         ]),
-        subtitle: Text(detalle),
+        subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(detalle),
+          for (final l in credito) Text(l, style: Theme.of(context).textTheme.bodySmall),
+          if (item.tarjetasDeOtroOrigen.isNotEmpty) Text('Tarjeta: ${item.tarjetasDeOtroOrigen.join(', ')}', style: Theme.of(context).textTheme.bodySmall),
+        ]),
         trailing: PopupMenuButton<_Accion>(
           tooltip: 'Acciones',
           icon: const FaIcon(FontAwesomeIcons.ellipsisVertical, size: 16),
@@ -397,7 +421,7 @@ class _FormularioState extends ConsumerState<_Formulario> {
                 key: ValueKey('tipo_$_tarjeta'),
                 initialValue: _tipo,
                 decoration: const InputDecoration(labelText: 'Tipo'),
-                items: [for (final e in _tipos.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
+                items: [for (final e in {..._tipos, if (!_tipos.containsKey(_tipo)) _tipo: etiquetaDeTipo(_tipo)}.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
                 onChanged: _bloqueada ? null : (v) => setState(() => _tipo = v ?? _tipo),
               ),
               const SizedBox(height: 12),

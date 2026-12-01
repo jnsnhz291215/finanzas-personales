@@ -39,7 +39,7 @@ export async function inicializarDB() {
       CREATE TABLE IF NOT EXISTS cuentas (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         nombre TEXT NOT NULL,
-        tipo TEXT NOT NULL CHECK(tipo IN ('cuenta_corriente', 'cuenta_vista', 'cuenta_ahorro', 'tarjeta_credito', 'tarjeta_debito', 'efectivo', 'ahorro')),
+        tipo TEXT NOT NULL CHECK(tipo IN ('cuenta_corriente', 'cuenta_vista', 'cuenta_ahorro', 'tarjeta_credito', 'tarjeta_debito', 'efectivo', 'ahorro', 'cuenta_credito')),
         banco TEXT,
         numero_cuenta TEXT,
         cupo_total REAL,
@@ -187,6 +187,23 @@ export async function inicializarDB() {
       return { filas: [], cambios: r.changes, insertId: Number(r.lastInsertRowid) };
     }, 'sqlite');
 
+    console.log('Migración: cuenta de crédito de una tarjeta (cuentas.tipo cuenta_credito y sus columnas de cupo)');
+    try {
+      migrarCuentaCredito(database);
+    } catch (error) {
+      const envuelto = new Error(`Migración «cuenta de crédito de una tarjeta» falló en cuentas.tipo o sus columnas de cupo: ${error.message}`);
+      envuelto.code = error.code;
+      throw envuelto;
+    }
+    console.log('Migración: datos de la cuenta en las cartolas (archivos_importados.cupo_total, cupo_utilizado, cupo_disponible y titular)');
+    try {
+      migrarDatosDeCuentaEnCartolas(database);
+    } catch (error) {
+      const envuelto = new Error(`Migración «datos de la cuenta en las cartolas» falló en archivos_importados: ${error.message}`);
+      envuelto.code = error.code;
+      throw envuelto;
+    }
+
     // Insertar categorías por defecto
     const categorias = [
       ['Supermercado', '#10B981', 'fa-shopping-cart'],
@@ -226,7 +243,7 @@ export async function inicializarDB() {
   }
 }
 
-const TIPOS_CUENTA_SQL = "'cuenta_corriente', 'cuenta_vista', 'cuenta_ahorro', 'tarjeta_credito', 'tarjeta_debito', 'efectivo', 'ahorro'";
+const TIPOS_CUENTA_SQL = "'cuenta_corriente', 'cuenta_vista', 'cuenta_ahorro', 'tarjeta_credito', 'tarjeta_debito', 'efectivo', 'ahorro', 'cuenta_credito'";
 
 // Columnas conocidas de cuentas (en el orden de la tabla reconstruida)
 const COLUMNAS_CUENTAS = [
@@ -282,6 +299,53 @@ function migrarTipoAhorro(database) {
     console.error('Error al migrar cuentas (ahorro):', error.code ?? error.message);
   } finally {
     database.pragma('foreign_keys = ON');
+  }
+}
+
+/**
+ * Migración idempotente (SQLite): admite el tipo 'cuenta_credito' (la cuenta de crédito que se detecta desde la cartola de una tarjeta) y agrega las columnas de
+ * cupo de `cuentas` (NULL por defecto). Reconstruye la tabla solo si el CHECK todavía no lo incluye, copiando todas las columnas que ya tenga.
+ */
+function migrarCuentaCredito(database) {
+  const fila = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'cuentas'").get();
+  if (fila?.sql && !fila.sql.includes("'cuenta_credito'")) {
+    const sqlNueva = fila.sql
+      .replace(/CREATE TABLE(?: IF NOT EXISTS)?\s+"?cuentas"?/i, 'CREATE TABLE cuentas_nueva')
+      .replace(/CHECK\s*\(\s*tipo\s+IN\s*\(([^)]*)\)\s*\)/i, (_m, lista) => `CHECK(tipo IN (${lista.trim()}, 'cuenta_credito'))`);
+    if (!sqlNueva.includes('cuentas_nueva') || !sqlNueva.includes("'cuenta_credito'")) throw new Error('no pude reescribir el CHECK de cuentas.tipo');
+    const objetos = database.prepare("SELECT sql FROM sqlite_master WHERE tbl_name = 'cuentas' AND type IN ('index', 'trigger') AND sql IS NOT NULL").all().map((o) => o.sql);
+    database.pragma('foreign_keys = OFF');
+    try {
+      database.transaction(() => {
+        database.exec('DROP TABLE IF EXISTS cuentas_nueva');
+        database.exec(sqlNueva);
+        const actuales = database.prepare('PRAGMA table_info(cuentas)').all().map((c) => c.name);
+        const nuevas = database.prepare('PRAGMA table_info(cuentas_nueva)').all().map((c) => c.name);
+        const lista = actuales.filter((c) => nuevas.includes(c)).map((c) => `"${c}"`).join(', ');
+        database.exec(`INSERT INTO cuentas_nueva (${lista}) SELECT ${lista} FROM cuentas`);
+        const antes = database.prepare('SELECT COUNT(*) AS n FROM cuentas').get().n;
+        const despues = database.prepare('SELECT COUNT(*) AS n FROM cuentas_nueva').get().n;
+        if (antes !== despues) throw new Error('la copia de cuentas quedó incompleta');
+        database.exec('DROP TABLE cuentas');
+        database.exec('ALTER TABLE cuentas_nueva RENAME TO cuentas');
+        for (const sql of objetos) database.exec(sql);
+        if (database.prepare('PRAGMA foreign_key_check').all().length > 0) throw new Error('foreign_key_check encontró referencias rotas');
+      })();
+    } finally {
+      database.pragma('foreign_keys = ON');
+    }
+  }
+  const columnas = database.prepare('PRAGMA table_info(cuentas)').all().map((c) => c.name);
+  for (const [nombre, def] of [['cupo_utilizado', 'REAL'], ['cupo_disponible', 'REAL'], ['monto_facturado', 'REAL'], ['fecha_facturacion', 'TEXT'], ['fecha_vencimiento', 'TEXT']]) {
+    if (!columnas.includes(nombre)) database.exec(`ALTER TABLE cuentas ADD COLUMN ${nombre} ${def}`);
+  }
+}
+
+/** Lo que trae la cartola sobre la cuenta de la tarjeta (cupo y titular), en archivos_importados (SQLite) */
+function migrarDatosDeCuentaEnCartolas(database) {
+  const columnas = database.prepare('PRAGMA table_info(archivos_importados)').all().map((c) => c.name);
+  for (const [nombre, def] of [['cupo_total', 'REAL'], ['cupo_utilizado', 'REAL'], ['cupo_disponible', 'REAL'], ['titular', 'TEXT']]) {
+    if (!columnas.includes(nombre)) database.exec(`ALTER TABLE archivos_importados ADD COLUMN ${nombre} ${def}`);
   }
 }
 

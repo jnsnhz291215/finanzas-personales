@@ -23,7 +23,7 @@ export async function analizarArchivo({ buffer, ext, nombre = 'el archivo', sinI
       return {
         estado: 'ok', movimientos: r.movimientos, origen: 'ocr', banco: r.banco,
         ultimos4: r.ultimos4 ?? [], formato: r.banco ?? 'Foto de cartola', esEstadoTarjeta: Boolean(r.esEstadoTarjeta),
-        vencimiento: r.vencimiento ?? null, facturacion: r.facturacion ?? null
+        vencimiento: r.vencimiento ?? null, facturacion: r.facturacion ?? null, datosCuenta: r.datosCuenta ?? null
       };
     }
     if (ext === '.pdf') {
@@ -45,7 +45,8 @@ export async function analizarArchivo({ buffer, ext, nombre = 'el archivo', sinI
         formato: r.banco ?? 'PDF sin banco reconocido',
         esEstadoTarjeta: Boolean(r.esEstadoTarjeta),
         vencimiento: r.vencimiento ?? null,
-        facturacion: r.facturacion ?? null
+        facturacion: r.facturacion ?? null,
+        datosCuenta: r.datosCuenta ?? null
       };
     }
 

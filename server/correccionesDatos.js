@@ -5,6 +5,8 @@
  *  1. reasignarTarjetaDeCartolas: una cartola cuyos últimos 4 dígitos son los de una tarjeta que ya existe (manual o automática) pasa a esa tarjeta.
  *  2. corregirPagosTarjeta: los abonos de las cartolas de tarjeta de crédito que quedaron como ingreso pasan a pago_tarjeta (no son ingresos).
  *  3. crearPagosPorPartesDeCartolas: las compras en cuotas de las tarjetas de crédito pasan a pagos por partes (cuota_fija), una sola fila por compra.
+ *  4. crearCuentasDeCredito: la cuenta de crédito de cada tarjeta de crédito con cartolas (se lee lo que las cartolas ya importadas traían: cupo, titular, saldos) se crea
+ *     y se vincula si la tarjeta no tiene cuenta, y se actualiza con la cartola más reciente (ver cuentaDeCredito.js).
  */
 
 import fs from 'node:fs/promises';
@@ -104,7 +106,47 @@ export async function crearPagosPorPartesDeCartolas({ aplicar = true } = {}) {
   return total;
 }
 
-/** Las tres, en orden (primero la tarjeta correcta, después el tipo de movimiento y al final las cuotas) */
+/**
+ * 4. La cuenta de crédito de cada tarjeta de crédito, con los datos que ya traían sus cartolas. Las cartolas importadas antes de que se guardara el cupo (cupo, titular)
+ * se vuelven a leer (solo reglas locales, sin IA) y esos datos se anotan en archivos_importados; después se crea y se vincula la cuenta de las tarjetas que no tienen.
+ */
+export async function crearCuentasDeCredito({ aplicar = true } = {}) {
+  const query = await consulta();
+  const { analizarArchivo } = await import('./analisisArchivos.js');
+  const [archivos] = await query(
+    `SELECT a.id, a.ruta_archivo, a.vencimiento, a.facturacion, a.total_facturado FROM archivos_importados a JOIN cuentas c ON c.id = a.cuenta_id
+     WHERE c.tipo = 'tarjeta_credito' AND a.ruta_archivo IS NOT NULL AND a.cupo_total IS NULL AND a.cupo_utilizado IS NULL AND a.cupo_disponible IS NULL AND a.titular IS NULL`
+  );
+  const salida = { archivos: 0, leidos: 0 };
+  const fecha = (f) => (/^\d{4}-\d{2}-\d{2}$/.test(String(f ?? '')) ? String(f) : null);
+  for (const a of archivos) {
+    try {
+      const raiz = rutaRaiz();
+      const abs = path.resolve(raiz, String(a.ruta_archivo));
+      if (!dentroDe(raiz, abs)) continue;
+      const analisis = await analizarArchivo({ buffer: await fs.readFile(abs), ext: path.extname(abs).toLowerCase(), nombre: path.basename(abs), sinIA: true });
+      if (analisis.estado !== 'ok') continue;
+      const d = analisis.datosCuenta ?? {};
+      if (![d.cupoTotal, d.cupoUtilizado, d.cupoDisponible, d.titular].some(v => v !== null && v !== undefined)) continue;
+      salida.archivos++;
+      if (!aplicar) continue;
+      await query(
+        `UPDATE archivos_importados SET cupo_total = ?, cupo_utilizado = ?, cupo_disponible = ?, titular = ?,
+                vencimiento = COALESCE(vencimiento, ?), facturacion = COALESCE(facturacion, ?), total_facturado = COALESCE(total_facturado, ?) WHERE id = ?`,
+        [d.cupoTotal ?? null, d.cupoUtilizado ?? null, d.cupoDisponible ?? null, d.titular ? String(d.titular).slice(0, 150) : null,
+          fecha(analisis.vencimiento), fecha(analisis.facturacion), d.montoFacturado ?? null, a.id]
+      );
+      salida.leidos++;
+    } catch (error) {
+      // Un archivo que ya no está no impide revisar los demás (Sincronizar lo informa aparte)
+      if (error.code !== 'ENOENT') console.error('Error al leer los datos de la cuenta de una cartola:', error.code ?? error.name);
+    }
+  }
+  const { sincronizarTodasLasCuentasDeCredito } = await import('./cuentaDeCredito.js');
+  return { ...salida, ...(await sincronizarTodasLasCuentasDeCredito({ aplicar })) };
+}
+
+/** Las cuatro, en orden (primero la tarjeta correcta, después el tipo de movimiento, las cuotas y al final la cuenta de crédito) */
 export async function ejecutarCorrecciones({ aplicar = true } = {}) {
   const tarjeta = await reasignarTarjetaDeCartolas({ aplicar });
   const pagos = await corregirPagosTarjeta({ aplicar });
@@ -112,7 +154,8 @@ export async function ejecutarCorrecciones({ aplicar = true } = {}) {
   // Los mismos abonos que aún están en espera (preguntas pendientes): se cierran guardándolos como pago_tarjeta
   const { aceptarPagosDeTarjeta } = await import('./cargas/revision.js');
   const esperas = await aceptarPagosDeTarjeta({ aplicar });
-  return { aplicado: aplicar, tarjeta, pagos, cuotas, esperas };
+  const credito = await crearCuentasDeCredito({ aplicar });
+  return { aplicado: aplicar, tarjeta, pagos, cuotas, esperas, credito };
 }
 
 /** El resultado en líneas de texto plano */
@@ -121,6 +164,7 @@ export function lineasDeCorrecciones(r) {
   return [
     `Cartolas con otra tarjeta${verbo}: ${r.tarjeta.archivos} (${r.tarjeta.movimientos} movimientos pasan a la tarjeta con esos últimos 4)`,
     `Abonos de tarjeta de crédito que eran ingreso${verbo}: ${r.pagos.encontrados}, ${r.aplicado ? `reclasificados como pago_tarjeta: ${r.pagos.cambiados}` : 'se reclasificarían como pago_tarjeta'}`,
+    `Cuentas de crédito de las tarjetas${verbo}: ${r.credito.creadas} ${r.aplicado ? 'creadas' : 'se crearían'}, ${r.credito.vinculadas} tarjeta(s) ${r.aplicado ? 'vinculadas' : 'se vincularían'}, ${r.credito.actualizadas} con el cupo ${r.aplicado ? 'actualizado' : 'por actualizar'}${r.credito.leidos ? ` (leí los datos de ${r.credito.leidos} cartola(s) ya importadas)` : ''}`,
     `Abonos de tarjeta de crédito en espera (preguntas pendientes)${verbo}: ${r.esperas.encontrados}, ${r.aplicado ? `cerrados guardándolos como pago_tarjeta: ${r.esperas.aceptados}` : 'se guardarían como pago_tarjeta'}`,
     r.aplicado
       ? `Pagos por partes de cuotas de cartola: ${r.cuotas.creadas} creados, ${r.cuotas.actualizadas} actualizados, ${r.cuotas.ligados} movimientos ligados`

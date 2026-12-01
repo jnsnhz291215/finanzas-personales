@@ -1674,7 +1674,7 @@ async function actualizarMontoPendiente(msg) {
  * Cuentas para resolver nombres y medios de pago, la activa más antigua primero
  */
 async function listarCuentas() {
-  const [cuentas] = await query('SELECT id, nombre, tipo, activa, predeterminada FROM cuentas WHERE activa = 1 ORDER BY creado_en ASC, id ASC');
+  const [cuentas] = await query("SELECT id, nombre, tipo, activa, predeterminada FROM cuentas WHERE activa = 1 AND tipo <> 'cuenta_credito' ORDER BY creado_en ASC, id ASC");
   return cuentas;
 }
 
@@ -2189,7 +2189,7 @@ async function guardarCuenta(datos) {
 
 async function listarCuentasActivas() {
   const [filas] = await query(
-    'SELECT id, nombre, tipo, banco, ultimos4, ultimos4_cuenta FROM cuentas WHERE activa = 1 ORDER BY creado_en ASC, id ASC'
+    "SELECT id, nombre, tipo, banco, ultimos4, ultimos4_cuenta FROM cuentas WHERE activa = 1 AND tipo <> 'cuenta_credito' ORDER BY creado_en ASC, id ASC"
   );
   return filas;
 }
@@ -2233,7 +2233,7 @@ async function buscarCuentaPorDigitos(datos) {
   const digitos = datos.ultimos4 ?? datos.ultimos4Cuenta;
   if (!digitos) return null;
   const columna = datos.ultimos4 ? 'ultimos4' : 'ultimos4_cuenta';
-  const [filas] = await query(`SELECT id, nombre, titular FROM cuentas WHERE activa = 1 AND ${columna} = ? LIMIT 1`, [digitos]);
+  const [filas] = await query(`SELECT id, nombre, titular FROM cuentas WHERE activa = 1 AND tipo <> 'cuenta_credito' AND ${columna} = ? LIMIT 1`, [digitos]);
   return filas[0] ?? null;
 }
 

@@ -305,7 +305,7 @@ export function separarDuplicados(movimientos, existentes) {
  * importado. `archivo` es la ruta relativa a la raíz del almacenamiento.
  * Devuelve { importados, registrados: [{ id, fecha, descripcion, monto, tipo }] }.
  */
-export async function registrarImportacion({ archivo, hash, cuentaId, movimientos: todos, resumen = null, sinVencer = false, cuotas = true, vencimiento = null, facturacion = null }) {
+export async function registrarImportacion({ archivo, hash, cuentaId, movimientos: todos, resumen = null, sinVencer = false, cuotas = true, vencimiento = null, facturacion = null, datosCuenta = null }) {
   const { query } = await import('./db.js');
   const path = (await import('path')).default;
   const { tipoMovimientoDeCartola } = await import('./reglasCartola.js');
@@ -362,12 +362,15 @@ export async function registrarImportacion({ archivo, hash, cuentaId, movimiento
   // Registrar archivo importado
   const [registro] = await query(
     `INSERT INTO archivos_importados
-       (nombre_archivo, hash_archivo, cuenta_id, cantidad_movimientos, ruta_archivo, periodo_desde, periodo_hasta, cargos_leidos, marcados_mios, ignorados, vencimiento, facturacion)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (nombre_archivo, hash_archivo, cuenta_id, cantidad_movimientos, ruta_archivo, periodo_desde, periodo_hasta, cargos_leidos, marcados_mios, ignorados, vencimiento, facturacion,
+        cupo_total, cupo_utilizado, cupo_disponible, total_facturado, titular)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       path.basename(archivo), hash, cuentaId, registrados.length, archivo,
       periodo.desde, periodo.hasta, resumen?.cargosLeidos ?? null, resumen?.marcadosMios ?? null, resumen?.ignorados ?? null,
-      /^\d{4}-\d{2}-\d{2}$/.test(String(vencimiento ?? '')) ? vencimiento : null, /^\d{4}-\d{2}-\d{2}$/.test(String(facturacion ?? '')) ? facturacion : null
+      /^\d{4}-\d{2}-\d{2}$/.test(String(vencimiento ?? '')) ? vencimiento : null, /^\d{4}-\d{2}-\d{2}$/.test(String(facturacion ?? '')) ? facturacion : null,
+      datosCuenta?.cupoTotal ?? null, datosCuenta?.cupoUtilizado ?? null, datosCuenta?.cupoDisponible ?? null, datosCuenta?.montoFacturado ?? null,
+      datosCuenta?.titular ? String(datosCuenta.titular).slice(0, 150) : null
     ]
   );
 
@@ -385,6 +388,14 @@ export async function registrarImportacion({ archivo, hash, cuentaId, movimiento
     await (await import('./traspasos.js')).detectarTraspasos();
   } catch (error) {
     console.error('Error al buscar traspasos:', error.code ?? error.name);
+  }
+  // La cuenta de crédito de la tarjeta (cupo, saldo y fechas de la cartola más reciente): se crea y se vincula si la tarjeta no tiene cuenta
+  if (cuenta?.tipo === 'tarjeta_credito') {
+    try {
+      await (await import('./cuentaDeCredito.js')).sincronizarCuentaDeCredito(cuentaId);
+    } catch (error) {
+      console.error('Error al sincronizar la cuenta de crédito:', error.code ?? error.name);
+    }
   }
   // Si una glosa ya se repite en 3 o más meses, se propone como gasto fijo (la pregunta queda en /pendientes y en la app). Sin esperar.
   import('./gastosFijos.js').then(async g => { await g.proponerGastosFijos(); await g.proponerPagosDePersona(); }).catch(error => console.error('Error al proponer gastos fijos:', error.code ?? error.name));
@@ -517,6 +528,51 @@ export function fechasDeFacturacion(texto, anioActual = new Date().getFullYear()
     if (!facturacion && /facturaci[oó]n|fecha\s+de\s+cierre|fecha\s+de\s+emisi[oó]n|facturado\s+al/i.test(linea)) facturacion = fechaDe(i);
   });
   return { vencimiento, facturacion };
+}
+
+/**
+ * Los datos de la cuenta de crédito que trae un estado de cuenta de tarjeta: { titular, cupoTotal, cupoUtilizado, cupoDisponible, montoFacturado } (null lo que
+ * no encuentra). Cada dato se busca por su nombre (cupo total, cupo utilizado, cupo disponible, monto total facturado) con el valor en la misma línea o en la
+ * siguiente; si la línea es un encabezado con varios nombres seguidos, los valores van en el mismo orden en la línea de abajo. Nunca devuelve un número de cuenta.
+ */
+export function datosDeCuentaCredito(texto) {
+  const lineas = String(texto ?? '').split('\n');
+  const norm = (t) => String(t ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const montos = (linea) => [...String(linea ?? '').replace(/\s+(?=\d)/g, ' ').matchAll(/\$?\s*(\d{1,3}(?:\.\d{3})+|\d{4,})(?![\d/-])/g)]
+    .map(m => Number(m[1].replace(/\./g, ''))).filter(n => Number.isFinite(n) && n > 0);
+  const ETIQUETAS = {
+    cupoTotal: /cupo\s+total|limite\s+de\s+credito|cupo\s+aprobado/,
+    cupoUtilizado: /cupo\s+utilizado|cupo\s+usado/,
+    cupoDisponible: /cupo\s+disponible/,
+    montoFacturado: /monto\s+(?:total\s+)?facturado|total\s+facturado|total\s+a\s+pagar/
+  };
+  const resultado = { titular: null, cupoTotal: null, cupoUtilizado: null, cupoDisponible: null, montoFacturado: null };
+  for (let i = 0; i < lineas.length; i++) {
+    const n = norm(lineas[i]);
+    if (/minimo/.test(n)) continue;
+    const presentes = Object.entries(ETIQUETAS)
+      .map(([clave, re]) => ({ clave, indice: n.search(re) }))
+      .filter(e => e.indice >= 0)
+      .sort((a, b) => a.indice - b.indice);
+    if (presentes.length === 0) continue;
+    const enLinea = montos(lineas[i]);
+    const abajo = montos(lineas[i + 1]);
+    const valores = enLinea.length >= presentes.length ? enLinea : abajo;
+    presentes.forEach((e, k) => {
+      if (resultado[e.clave] === null && valores[k] !== undefined && (presentes.length > 1 || valores.length > 0)) resultado[e.clave] = valores[k];
+    });
+  }
+  // El titular: «Titular: NOMBRE APELLIDO», «Nombre: ...» o «Sr(a). ...», solo letras
+  for (const linea of lineas) {
+    const m = /^\s*(?:titular(?:\s+de\s+la\s+tarjeta)?|nombre(?:\s+del\s+titular)?|se[ñn]or(?:\(a\)|a)?|sr\.?\(?a?\)?\.?)\s*:?\s+([A-Za-zÁÉÍÓÚÜÑáéíóúüñ' ]{5,80})\s*$/i.exec(linea);
+    if (!m) continue;
+    const nombre = m[1].replace(/\s+/g, ' ').trim();
+    if (nombre.split(' ').length >= 2 && !/banco|tarjeta|cuenta|cartola|estado|credito/i.test(norm(nombre))) {
+      resultado.titular = nombre;
+      break;
+    }
+  }
+  return resultado;
 }
 
 /** ¿El texto es el de un estado de cuenta de tarjeta de crédito? Filas con cuota NN/TT y tasa, o sus encabezados típicos */
@@ -675,13 +731,13 @@ export async function analizarPDF(buffer, { interpretarConIA = null } = {}) {
   const reglas = movimientosDesdeTextoPDF(texto);
   // En un estado de cuenta de tarjeta las líneas sin tipo son encabezados con fechas (el período), no movimientos
   if (reglas.movimientos.length >= MIN_MOVIMIENTOS_REGLAS && (reglas.sinTipo === 0 || reglas.filasTarjeta > 0)) {
-    return { movimientos: reglas.movimientos, origen: 'reglas', legible: true, banco, ultimos4, esEstadoTarjeta: reglas.esEstadoTarjeta, ...fechasDeFacturacion(texto) };
+    return { movimientos: reglas.movimientos, origen: 'reglas', legible: true, banco, ultimos4, esEstadoTarjeta: reglas.esEstadoTarjeta, ...fechasDeFacturacion(texto), datosCuenta: datosDeCuentaCredito(texto) };
   }
 
   if (interpretarConIA) {
     const lista = await interpretarConIA(enmascararTextoCartola(texto));
     const { movimientos } = validarMovimientosIA(lista, texto);
-    if (movimientos.length > 0) return { movimientos, origen: 'ia', legible: true, banco, ultimos4, ...fechasDeFacturacion(texto) };
+    if (movimientos.length > 0) return { movimientos, origen: 'ia', legible: true, banco, ultimos4, ...fechasDeFacturacion(texto), datosCuenta: datosDeCuentaCredito(texto) };
   }
 
   return { movimientos: [], origen: null, legible: true, banco, ultimos4, esEstadoTarjeta: reglas.esEstadoTarjeta };
@@ -691,7 +747,7 @@ export async function analizarPDF(buffer, { interpretarConIA = null } = {}) {
 export function analizarTexto(texto) {
   const banco = buscarBanco(normalizar(texto))?.nombre ?? null;
   const reglas = movimientosDesdeTextoPDF(texto);
-  return { movimientos: reglas.movimientos, banco, ultimos4: buscarUltimos4(texto), sinTipo: reglas.sinTipo, esEstadoTarjeta: reglas.esEstadoTarjeta, ...fechasDeFacturacion(texto) };
+  return { movimientos: reglas.movimientos, banco, ultimos4: buscarUltimos4(texto), sinTipo: reglas.sinTipo, esEstadoTarjeta: reglas.esEstadoTarjeta, ...fechasDeFacturacion(texto), datosCuenta: datosDeCuentaCredito(texto) };
 }
 
 // ---------------------------------------------------------------------------

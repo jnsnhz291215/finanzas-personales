@@ -797,7 +797,7 @@ async function pagosDeCartola({ id, problemas, nombreCuenta, desde, hasta, modo,
     const textoCuenta = normalizar(regla.cuenta ?? '');
     if (!/^\d{4}$/.test(digitos) || !textoCuenta) continue;
     const tarjetas = cuentas.filter((c) => String(c.tipo).startsWith('tarjeta') && (c.ultimos4 === digitos || c.ultimos4_cuenta === digitos));
-    const origenes = cuentas.filter((c) => !String(c.tipo).startsWith('tarjeta') && [c.nombre, c.nombre_mostrar, c.banco].some((n) => normalizar(n).includes(textoCuenta)));
+    const origenes = cuentas.filter((c) => !String(c.tipo).startsWith('tarjeta') && c.tipo !== 'cuenta_credito' && [c.nombre, c.nombre_mostrar, c.banco].some((n) => normalizar(n).includes(textoCuenta)));
     if (tarjetas.length !== 1 || origenes.length !== 1) {
       problemas.push(problemaBase({
         tipo: 'pago_cartola',
@@ -1460,9 +1460,9 @@ async function correccionesDeCartolas({ problemas, modo, cambios }) {
   const aplicar = modo === 'aplicar';
   const r = await ejecutarCorrecciones({ aplicar });
   const estado = aplicar ? 'aplicado' : 'pendiente';
-  const hay = r.tarjeta.archivos > 0 || r.pagos.encontrados > 0 || r.esperas.encontrados > 0 || (aplicar ? r.cuotas.creadas + r.cuotas.actualizadas + r.cuotas.ligados : r.cuotas.movimientos) > 0;
+  const hay = r.tarjeta.archivos > 0 || r.pagos.encontrados > 0 || r.esperas.encontrados > 0 || r.credito.creadas > 0 || r.credito.vinculadas > 0 || (aplicar ? r.cuotas.creadas + r.cuotas.actualizadas + r.cuotas.ligados : r.cuotas.movimientos) > 0;
   if (!hay) return;
-  const [, lineaPagos, lineaEsperas, lineaCuotas] = lineasDeCorrecciones(r);
+  const [, lineaPagos, lineaCredito, lineaEsperas, lineaCuotas] = lineasDeCorrecciones(r);
   if (r.tarjeta.archivos > 0) {
     problemas.push(problemaBase({
       tipo: 'correccion', origen: 'cartola', mensaje: `${r.tarjeta.archivos} cartola(s) estaban en otra cuenta; ${r.tarjeta.movimientos} movimientos pasan a la tarjeta con esos últimos 4`,
@@ -1474,6 +1474,12 @@ async function correccionesDeCartolas({ problemas, modo, cambios }) {
     problemas.push(problemaBase({
       tipo: 'correccion', origen: 'cartola', mensaje: lineaPagos, que_no_cuadra: 'Abonos de una tarjeta de crédito contados como ingreso',
       por_que: 'En una cartola de tarjeta de crédito los abonos y pagos son pagos a la tarjeta, no ingresos', accion_sugerida: 'Reclasificarlos como pago_tarjeta', estado
+    }));
+  }
+  if (r.credito.creadas > 0 || r.credito.vinculadas > 0) {
+    problemas.push(problemaBase({
+      tipo: 'correccion', origen: 'cartola', mensaje: lineaCredito, que_no_cuadra: 'Una tarjeta de crédito sin su cuenta de crédito',
+      por_que: 'La cartola trae los datos de la cuenta (cupo, titular, saldos) pero la tarjeta no tenía cuenta vinculada', accion_sugerida: 'Crear la cuenta de crédito automática y vincularla', estado
     }));
   }
   if (r.esperas.encontrados > 0) {
@@ -1491,6 +1497,7 @@ async function correccionesDeCartolas({ problemas, modo, cambios }) {
   if (!aplicar) return;
   for (const d of r.tarjeta.detalle) cambios.push({ tipo: 'correccion_tarjeta', ruta: d.ruta, archivo_id: d.archivo_id, de: d.de, a: d.a });
   if (r.pagos.ids.length > 0) cambios.push({ tipo: 'correccion_pagos', ids: r.pagos.ids });
+  if (r.credito.tarjetasVinculadas.length > 0 || r.credito.ids.length > 0) cambios.push({ tipo: 'correccion_credito', tarjetas: r.credito.tarjetasVinculadas, cuentas: r.credito.ids });
   if (r.cuotas.creadasIds.length > 0 || r.cuotas.movimientosLigados.length > 0) {
     cambios.push({ tipo: 'correccion_cuotas', compras: r.cuotas.creadasIds, movimientos: r.cuotas.movimientosLigados });
   }
@@ -1637,6 +1644,10 @@ export async function deshacerSincronizacion(id) {
     } else if (c.tipo === 'correccion_tarjeta') {
       await query('UPDATE movimientos SET cuenta_id = ? WHERE importado_de = ? AND cuenta_id = ?', [c.de, c.ruta, c.a]);
       await query('UPDATE archivos_importados SET cuenta_id = ? WHERE id = ?', [c.de, c.archivo_id]);
+    } else if (c.tipo === 'correccion_credito') {
+      // Las tarjetas vuelven a quedar sin cuenta y las cuentas de crédito que se crearon se quitan (no tienen movimientos propios)
+      if (c.tarjetas?.length) await query(`UPDATE cuentas SET cuenta_vinculada_id = NULL WHERE id IN (${c.tarjetas.map(() => '?').join(', ')})`, c.tarjetas);
+      if (c.cuentas?.length) await query(`DELETE FROM cuentas WHERE tipo = 'cuenta_credito' AND id IN (${c.cuentas.map(() => '?').join(', ')}) AND id NOT IN (SELECT cuenta_id FROM movimientos)`, c.cuentas);
     } else if (c.tipo === 'correccion_cuotas') {
       if (c.movimientos?.length) await query(`UPDATE movimientos SET compra_cuota_id = NULL, numero_cuota = NULL WHERE id IN (${c.movimientos.map(() => '?').join(', ')})`, c.movimientos);
       if (c.compras?.length) await query(`DELETE FROM compras_cuotas WHERE id IN (${c.compras.map(() => '?').join(', ')})`, c.compras);

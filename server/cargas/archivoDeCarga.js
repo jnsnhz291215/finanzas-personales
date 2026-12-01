@@ -32,11 +32,22 @@ export async function registrarArchivoDeCarga(cargaId, nombreArchivo, cuentaId =
     return existentes[0];
   }
   const ruta = res.ruta ?? `carga-${cargaId}/${nombreArchivo}`;
+  const d = res.datosCuenta ?? {};
   const [r] = await query(
-    `INSERT INTO archivos_importados (nombre_archivo, hash_archivo, cuenta_id, cantidad_movimientos, ruta_archivo, vencimiento, facturacion)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [nombreArchivo, res.hash, cuentaId, Number(res.cantidad ?? 0), ruta, fechaOnull(res.vencimiento), fechaOnull(res.facturacion)]
+    `INSERT INTO archivos_importados (nombre_archivo, hash_archivo, cuenta_id, cantidad_movimientos, ruta_archivo, vencimiento, facturacion,
+                                      cupo_total, cupo_utilizado, cupo_disponible, total_facturado, titular)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [nombreArchivo, res.hash, cuentaId, Number(res.cantidad ?? 0), ruta, fechaOnull(res.vencimiento), fechaOnull(res.facturacion),
+      d.cupoTotal ?? null, d.cupoUtilizado ?? null, d.cupoDisponible ?? null, d.montoFacturado ?? null, d.titular ? String(d.titular).slice(0, 150) : null]
   );
+  // Con esa cartola ya registrada, la cuenta de crédito de su tarjeta se crea, se vincula y se actualiza
+  if (cuentaId) {
+    try {
+      await (await import('../cuentaDeCredito.js')).sincronizarCuentaDeCredito(cuentaId);
+    } catch (error) {
+      console.error('Error al sincronizar la cuenta de crédito:', error.code ?? error.name);
+    }
+  }
   return { id: Number(r.insertId), ruta_archivo: ruta, hash_archivo: res.hash, vencimiento: fechaOnull(res.vencimiento), facturacion: fechaOnull(res.facturacion), cuenta_id: cuentaId };
 }
 

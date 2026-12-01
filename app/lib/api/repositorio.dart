@@ -345,6 +345,7 @@ class Repositorio {
   Future<List<Cuenta>> cuentas() async {
     final j = await _api.get('/cuentas');
     final lista = j['cuentas'];
-    return lista is List ? lista.whereType<Map>().map((e) => Cuenta.fromJson(Map<String, dynamic>.from(e))).toList() : <Cuenta>[];
+    // La cuenta de crédito de una tarjeta no tiene movimientos propios: no se ofrece para elegir
+    return lista is List ? lista.whereType<Map>().where((e) => e['tipo'] != 'cuenta_credito').map((e) => Cuenta.fromJson(Map<String, dynamic>.from(e))).toList() : <Cuenta>[];
   }
 }

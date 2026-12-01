@@ -7,7 +7,7 @@ import { nombreAutomatico } from './telegram/cuentas.js';
 
 export const ORIGENES = ['manual', 'automatico'];
 
-const TIPO_CORTO = { cuenta_corriente: 'cuenta_corriente', cuenta_vista: 'cuenta_vista', cuenta_ahorro: 'ahorro', tarjeta_credito: 'credito', tarjeta_debito: 'debito', efectivo: 'efectivo' };
+const TIPO_CORTO = { cuenta_corriente: 'cuenta_corriente', cuenta_vista: 'cuenta_vista', cuenta_ahorro: 'ahorro', tarjeta_credito: 'credito', tarjeta_debito: 'debito', efectivo: 'efectivo', cuenta_credito: 'credito' };
 
 /**
  * Cómo se decide el origen de una cuenta que ya existía cuando se agregó la columna `origen`: es 'automatico' solo si (1) tiene al menos una cartola

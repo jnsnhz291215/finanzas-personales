@@ -521,6 +521,38 @@ if (MOTOR_ELEGIDO === 'mariadb') {
   }
 
   /**
+   * Migración idempotente (MariaDB): el tipo 'cuenta_credito' (la cuenta de crédito que se detecta desde la cartola de una tarjeta) y las columnas de cupo de
+   * `cuentas`, todas NULL por defecto (nunca '' en un DATE).
+   */
+  async function migrarCuentaCredito(connection) {
+    const [tipo] = await connection.query(
+      `SELECT COLUMN_TYPE AS tipo FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'cuentas' AND COLUMN_NAME = 'tipo'`
+    );
+    if (tipo.length > 0 && !String(tipo[0].tipo).includes("'cuenta_credito'")) {
+      await connection.query(`ALTER TABLE cuentas MODIFY COLUMN tipo ENUM('cuenta_corriente', 'cuenta_vista', 'cuenta_ahorro', 'tarjeta_credito', 'tarjeta_debito', 'efectivo', 'ahorro', 'cuenta_credito') NOT NULL`);
+    }
+    const [filas] = await connection.query(
+      `SELECT COLUMN_NAME AS columna FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'cuentas'
+         AND COLUMN_NAME IN ('cupo_utilizado', 'cupo_disponible', 'monto_facturado', 'fecha_facturacion', 'fecha_vencimiento')`
+    );
+    const columnas = [['cupo_utilizado', 'DECIMAL(15,2)'], ['cupo_disponible', 'DECIMAL(15,2)'], ['monto_facturado', 'DECIMAL(15,2)'], ['fecha_facturacion', 'DATE'], ['fecha_vencimiento', 'DATE']];
+    for (const [nombre, def] of columnas) {
+      if (!filas.some(f => f.columna === nombre)) await connection.query(`ALTER TABLE cuentas ADD COLUMN ${nombre} ${def} NULL`);
+    }
+  }
+
+  /** Migración idempotente (MariaDB): lo que trae la cartola sobre la cuenta de la tarjeta (cupo y titular), en archivos_importados, NULL por defecto */
+  async function migrarDatosDeCuentaEnCartolas(connection) {
+    const [filas] = await connection.query(
+      `SELECT COLUMN_NAME AS columna FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'archivos_importados'
+         AND COLUMN_NAME IN ('cupo_total', 'cupo_utilizado', 'cupo_disponible', 'titular')`
+    );
+    for (const [nombre, def] of [['cupo_total', 'DECIMAL(15,2)'], ['cupo_utilizado', 'DECIMAL(15,2)'], ['cupo_disponible', 'DECIMAL(15,2)'], ['titular', 'VARCHAR(150)']]) {
+      if (!filas.some(f => f.columna === nombre)) await connection.query(`ALTER TABLE archivos_importados ADD COLUMN ${nombre} ${def} NULL`);
+    }
+  }
+
+  /**
    * Migración idempotente (MariaDB): destinatarios_transferencia, la clasificación que Juan eligió para las
    * transferencias a cada destinatario (gasto, préstamo o pago), para no volver a preguntar.
    */
@@ -760,7 +792,24 @@ if (MOTOR_ELEGIDO === 'mariadb') {
             ? { filas: resultado, cambios: 0, insertId: null }
             : { filas: [], cambios: resultado?.affectedRows ?? 0, insertId: resultado?.insertId ?? null };
         }, 'mariadb');
-        
+
+        console.log('Migración: cuenta de crédito de una tarjeta (cuentas.tipo cuenta_credito y sus columnas de cupo)');
+        try {
+          await migrarCuentaCredito(connection);
+        } catch (error) {
+          const envuelto = new Error(`Migración «cuenta de crédito de una tarjeta» falló en cuentas.tipo o sus columnas de cupo: ${error.message}`);
+          envuelto.code = error.code;
+          throw envuelto;
+        }
+        console.log('Migración: datos de la cuenta en las cartolas (archivos_importados.cupo_total, cupo_utilizado, cupo_disponible y titular)');
+        try {
+          await migrarDatosDeCuentaEnCartolas(connection);
+        } catch (error) {
+          const envuelto = new Error(`Migración «datos de la cuenta en las cartolas» falló en archivos_importados: ${error.message}`);
+          envuelto.code = error.code;
+          throw envuelto;
+        }
+
         const [usuarios] = await connection.query('SELECT * FROM usuario LIMIT 1');
         
         if (usuarios.length === 0) {

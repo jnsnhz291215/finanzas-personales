@@ -169,7 +169,7 @@ export function rutaRelativaDeMulter(tipo, archivo) {
 // ---------------------------------------------------------------------------
 
 const TIPO_CORTO = {
-  tarjeta_credito: 'credito', tarjeta_debito: 'debito', cuenta_corriente: 'corriente', cuenta_vista: 'vista', cuenta_ahorro: 'ahorro', efectivo: 'efectivo',
+  tarjeta_credito: 'credito', tarjeta_debito: 'debito', cuenta_corriente: 'corriente', cuenta_vista: 'vista', cuenta_ahorro: 'ahorro', efectivo: 'efectivo', cuenta_credito: 'credito',
   credito: 'credito', debito: 'debito', ahorro: 'ahorro'
 };
 

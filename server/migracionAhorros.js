@@ -44,7 +44,7 @@ async function asegurarTipoMariaDB(q) {
   if (filas.length === 0 || String(filas[0].tipo).includes("'ahorro'")) return;
   await q(
     `ALTER TABLE cuentas MODIFY COLUMN tipo
-       ENUM('cuenta_corriente', 'cuenta_vista', 'cuenta_ahorro', 'tarjeta_credito', 'tarjeta_debito', 'efectivo', 'ahorro') NOT NULL`
+       ENUM('cuenta_corriente', 'cuenta_vista', 'cuenta_ahorro', 'tarjeta_credito', 'tarjeta_debito', 'efectivo', 'ahorro', 'cuenta_credito') NOT NULL`
   );
 }
 

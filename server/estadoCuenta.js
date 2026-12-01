@@ -110,7 +110,7 @@ export function aniosDe(meses) {
 export async function cuentasConRegistros() {
   const query = await consulta();
   const [cuentas] = await query(
-    `SELECT id, nombre, banco, tipo, titular, ultimos4, ultimos4_cuenta FROM cuentas WHERE activa = 1 ORDER BY nombre`
+    `SELECT id, nombre, banco, tipo, titular, ultimos4, ultimos4_cuenta FROM cuentas WHERE activa = 1 AND tipo <> 'cuenta_credito' ORDER BY nombre`
   );
   const [movs] = await query('SELECT DISTINCT cuenta_id FROM movimientos');
   const [archivos] = await query('SELECT DISTINCT cuenta_id FROM archivos_importados WHERE cuenta_id IS NOT NULL');

@@ -118,6 +118,7 @@ export async function analizarLote(archivos, textos = [], { hoy = fechaHoySantia
       res.esEstadoTarjeta = Boolean(analisis.esEstadoTarjeta);
       res.vencimiento = analisis.vencimiento ?? null;
       res.facturacion = analisis.facturacion ?? null;
+      res.datosCuenta = analisis.datosCuenta ?? null;
 
       // La cuenta: por los dígitos del archivo y los del texto, y si no por el banco
       const digitos = [...deTexto, ...(analisis.ultimos4 ?? [])];

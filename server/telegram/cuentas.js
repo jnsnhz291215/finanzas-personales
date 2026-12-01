@@ -28,7 +28,8 @@ export const ETIQUETAS_TIPO_DB = {
   cuenta_vista: 'Cuenta vista',
   cuenta_ahorro: 'Cuenta de ahorro',
   efectivo: 'Efectivo',
-  ahorro: 'Ahorro'
+  ahorro: 'Ahorro',
+  cuenta_credito: 'Cuenta de crédito'
 };
 
 // Tipo con que se guarda cada uno en la tabla cuentas

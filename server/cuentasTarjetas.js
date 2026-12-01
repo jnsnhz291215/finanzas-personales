@@ -24,8 +24,11 @@ export const esTarjeta = (tipo) => TIPOS_TARJETA.includes(tipo);
 
 /** Una tarjeta, una cuenta de ahorro (banco o reserva) y el efectivo no pueden ser la cuenta principal. */
 export function puedeSerPrincipal(tipo) {
-  return !esTarjeta(tipo) && tipo !== 'ahorro' && tipo !== 'cuenta_ahorro' && tipo !== 'efectivo';
+  return !esTarjeta(tipo) && tipo !== 'ahorro' && tipo !== 'cuenta_ahorro' && tipo !== 'efectivo' && tipo !== 'cuenta_credito';
 }
+
+/** La cuenta de crédito de una tarjeta (la detecta su cartola): no tiene movimientos propios ni cuenta para el saldo de la principal */
+export const esCuentaDeCredito = (tipo) => tipo === 'cuenta_credito';
 
 export async function cuentaPrincipal() {
   const query = await consulta();
@@ -181,7 +184,24 @@ export function serializarCuenta(c) {
     es_principal: Number(c.es_principal) === 1,
     historial_desde: c.historial_desde ? String(c.historial_desde).slice(0, 10) : null,
     cuenta_vinculada_id: c.cuenta_vinculada_id === null || c.cuenta_vinculada_id === undefined ? null : Number(c.cuenta_vinculada_id),
-    movimientos: Number(c.movimientos ?? 0)
+    movimientos: Number(c.movimientos ?? 0),
+    // El cupo y los saldos de la cartola más reciente (solo en una cuenta de crédito)
+    ...(esCuentaDeCredito(c.tipo) ? { credito: datosDeCredito(c) } : {})
+  };
+}
+
+const monto = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+const fechaSola = (f) => (f ? String(f).slice(0, 10) : null);
+
+/** Lo que trae la cartola de la cuenta de crédito: cupo total, utilizado y disponible, monto facturado y las fechas de facturación y vencimiento */
+export function datosDeCredito(c) {
+  return {
+    cupo_total: monto(c.cupo_total),
+    cupo_utilizado: monto(c.cupo_utilizado),
+    cupo_disponible: monto(c.cupo_disponible),
+    monto_facturado: monto(c.monto_facturado),
+    fecha_facturacion: fechaSola(c.fecha_facturacion),
+    fecha_vencimiento: fechaSola(c.fecha_vencimiento)
   };
 }
 
@@ -211,7 +231,10 @@ export function agruparCuentas(filas) {
     const sugerida = sugerirVinculo(f, filas.filter(x => !esTarjeta(x.tipo)));
     return {
       ...base,
-      cuenta_vinculada: cuenta ? { id: Number(cuenta.id), nombre: enmascararTexto(cuenta.nombre_mostrar || cuenta.nombre), origen: cuenta.origen === 'automatico' ? 'automatico' : 'manual' } : null,
+      cuenta_vinculada: cuenta ? {
+        id: Number(cuenta.id), nombre: enmascararTexto(cuenta.nombre_mostrar || cuenta.nombre), origen: cuenta.origen === 'automatico' ? 'automatico' : 'manual',
+        tipo: cuenta.tipo, ...(esCuentaDeCredito(cuenta.tipo) ? { credito: datosDeCredito(cuenta) } : {})
+      } : null,
       vinculo_sugerido: sugerida ? { cuenta_id: Number(sugerida.id), nombre: enmascararTexto(sugerida.nombre_mostrar || sugerida.nombre) } : null
     };
   });
@@ -226,7 +249,11 @@ export function agruparCuentas(filas) {
   for (const t of planas.filter(p => p.clase === 'tarjeta')) {
     const cuenta = t.cuenta_vinculada_id ? cuentasPorId.get(t.cuenta_vinculada_id) : null;
     if (cuenta && cuenta.origen === t.origen) cuenta.tarjetas.push(t);
-    else agrupado[t.origen].sin_cuenta.push(t);
+    else {
+      agrupado[t.origen].sin_cuenta.push(t);
+      // La tarjeta es de otro origen que su cuenta (una tarjeta manual con la cuenta de crédito automática): la cuenta la nombra aparte
+      if (cuenta) (cuenta.tarjetas_de_otro_origen ??= []).push({ id: t.id, nombre: t.nombre, ultimos4: t.ultimos4, origen: t.origen });
+    }
   }
   return { cuentas: planas, agrupado };
 }
@@ -236,7 +263,7 @@ export function agruparCuentas(filas) {
 // ---------------------------------------------------------------------------
 
 const COLUMNAS = `c.id, c.nombre, c.nombre_mostrar, c.tipo, c.banco, c.titular, c.ultimos4, c.ultimos4_cuenta, c.activa, c.predeterminada, c.origen,
-  c.cuenta_vinculada_id, c.es_principal, c.historial_desde`;
+  c.cuenta_vinculada_id, c.es_principal, c.historial_desde, c.cupo_total, c.cupo_utilizado, c.cupo_disponible, c.monto_facturado, c.fecha_facturacion, c.fecha_vencimiento`;
 const MOVIMIENTOS = '(SELECT COUNT(*) FROM movimientos m WHERE m.cuenta_id = c.id OR m.cuenta_destino_id = c.id) AS movimientos';
 
 /** Las filas para la vista: activas (o todas) con su cantidad de movimientos */

@@ -110,7 +110,7 @@ const SELECT_MOVIMIENTO = `
 export async function listarCuentasConBanco() {
   const query = await consulta();
   const [filas] = await query(
-    'SELECT id, nombre, banco, tipo, ultimos4, ultimos4_cuenta, titular, cuenta_vinculada_id, origen FROM cuentas WHERE activa = 1 ORDER BY nombre'
+    "SELECT id, nombre, banco, tipo, ultimos4, ultimos4_cuenta, titular, cuenta_vinculada_id, origen FROM cuentas WHERE activa = 1 AND tipo <> 'cuenta_credito' ORDER BY nombre"
   );
   return filas;
 }
@@ -135,7 +135,7 @@ export async function guardarDigitosCuenta(cuentaId, tipo, digitos) {
 /** Cuentas activas (id y nombre) para elegir una en un botón */
 export async function listarCuentasActivas() {
   const query = await consulta();
-  const [filas] = await query('SELECT id, nombre FROM cuentas WHERE activa = 1 ORDER BY nombre');
+  const [filas] = await query("SELECT id, nombre FROM cuentas WHERE activa = 1 AND tipo <> 'cuenta_credito' ORDER BY nombre");
   return filas;
 }
 
