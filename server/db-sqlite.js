@@ -686,6 +686,12 @@ function migrarGastoFijoDestinatario(database) {
   const fijos = database.prepare('PRAGMA table_info(gastos_fijos)').all().map(c => c.name);
   if (!fijos.includes('destinatario')) database.exec('ALTER TABLE gastos_fijos ADD COLUMN destinatario TEXT');
   if (!fijos.includes('destinatario_id')) database.exec('ALTER TABLE gastos_fijos ADD COLUMN destinatario_id INTEGER');
+  // Frecuencia (mensual por defecto), mes desde el que cuenta un gasto no mensual y si el monto es aproximado
+  if (!fijos.includes('frecuencia')) database.exec(`ALTER TABLE gastos_fijos ADD COLUMN frecuencia TEXT NOT NULL DEFAULT 'mensual'`);
+  if (!fijos.includes('mes_inicio')) database.exec('ALTER TABLE gastos_fijos ADD COLUMN mes_inicio INTEGER');
+  if (!fijos.includes('monto_aproximado')) database.exec('ALTER TABLE gastos_fijos ADD COLUMN monto_aproximado INTEGER NOT NULL DEFAULT 0');
+  // Las glosas que se propusieron como gasto fijo y se dijo que no
+  database.exec('CREATE TABLE IF NOT EXISTS fijos_descartados (clave TEXT PRIMARY KEY, creado INTEGER NOT NULL)');
 
   const movimientos = database.prepare('PRAGMA table_info(movimientos)').all().map(c => c.name);
   if (!movimientos.includes('gasto_fijo_id')) database.exec('ALTER TABLE movimientos ADD COLUMN gasto_fijo_id INTEGER');

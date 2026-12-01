@@ -1,3 +1,4 @@
+import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -146,6 +147,26 @@ class _ContenidoResumen extends StatelessWidget {
             ]);
           }),
         ),
+      if (resumen.gastosFijos != null && (resumen.gastosFijos!['cantidad'] as num? ?? 0) > 0) ...[
+        const TituloSeccion('Gastos fijos'),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                const FaIcon(FontAwesomeIcons.calendarCheck, size: 16),
+                const SizedBox(width: 10),
+                Expanded(child: Text('Total del mes: ${clp(resumen.gastosFijos!['total'] as num)}', style: tema.textTheme.titleMedium)),
+              ]),
+              const SizedBox(height: 6),
+              Text('Ya cobrado: ${clp(resumen.gastosFijos!['cobrado'] as num)} (${resumen.gastosFijos!['cobrados']})'),
+              Text('Pendiente: ${clp(resumen.gastosFijos!['pendiente'] as num)} (${resumen.gastosFijos!['pendientes']})'
+                  '${(resumen.gastosFijos!['atrasados'] as num? ?? 0) > 0 ? ' · ${resumen.gastosFijos!['atrasados']} atrasado(s)' : ''}'),
+              Align(alignment: Alignment.centerRight, child: TextButton(onPressed: () => context.go('/gastos-fijos'), child: const Text('Ver gastos fijos'))),
+            ]),
+          ),
+        ),
+      ],
       if (plan != null && plan['disponible'] != null) ...[
         const TituloSeccion('Plan de ahorro'),
         Card(

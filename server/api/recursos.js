@@ -254,8 +254,17 @@ function rutasResumen() {
           : a))
       };
     }
+    // Los gastos fijos del mes: lo que se cobra en el mes, lo ya cobrado y lo pendiente
+    let gastosFijos = null;
+    try {
+      const { estadoDelMes } = await import('../gastosFijos.js');
+      gastosFijos = (await estadoDelMes(mesTexto, esActual ? hoy : rangoDelMes(anio, mes).hasta)).totales;
+    } catch {
+      gastosFijos = null;
+    }
     res.json({
       mes: mesTexto,
+      gastos_fijos: gastosFijos,
       ultimo_sueldo: ultimoSueldo,
       deudas: await totalesDeudas().catch(() => null),
       ingresos: totales.ingresos,

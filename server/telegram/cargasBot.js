@@ -121,6 +121,12 @@ export function tecladoMovimiento(m, cargaId, { recordar = null } = {}) {
       botonCerrar()
     ];
   }
+  if (m.motivo_codigo === 'propuesta_fijo') {
+    return [
+      [{ text: 'Sí, marcarlo como fijo', callback_data: `epa_${m.id}` }, { text: 'No', callback_data: `epd_${m.id}` }],
+      botonCerrar()
+    ];
+  }
   if (m.motivo_codigo === 'cartola_adelantada') {
     return [
       [{ text: 'Sí, dejar para después', callback_data: `eps_${m.id}` }],

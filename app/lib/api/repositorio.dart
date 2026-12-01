@@ -208,6 +208,21 @@ class Repositorio {
     );
   }
 
+  // Gastos fijos
+  Future<GastosFijosMes> gastosFijos() async => GastosFijosMes.fromJson(await _api.get('/gastos-fijos'));
+
+  Future<void> crearGastoFijo(Map<String, dynamic> datos) async {
+    await _api.post('/gastos-fijos', cuerpo: datos);
+  }
+
+  Future<void> editarGastoFijo(int id, Map<String, dynamic> cambios) async {
+    await _api.patch('/gastos-fijos/$id', cuerpo: cambios);
+  }
+
+  Future<void> eliminarGastoFijo(int id) async {
+    await _api.delete('/gastos-fijos/$id');
+  }
+
   // Cargas
   Future<List<Carga>> cargas() async {
     final j = await _api.get('/cargas');

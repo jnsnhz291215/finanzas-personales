@@ -72,6 +72,103 @@ class Tarjeta {
       );
 }
 
+/// Los gastos fijos de un mes: cada uno con su estado y los totales.
+class GastosFijosMes {
+  const GastosFijosMes({required this.mes, required this.gastos, required this.total, required this.cobrado, required this.pendiente});
+
+  final String mes;
+  final List<GastoFijo> gastos;
+
+  /// Lo que se cobra en el mes (lo ya cobrado más lo pendiente), lo cobrado y lo pendiente.
+  final num total;
+  final num cobrado;
+  final num pendiente;
+
+  factory GastosFijosMes.fromJson(Map<String, dynamic> j) {
+    final t = j['totales'] is Map ? Map<String, dynamic>.from(j['totales'] as Map) : const <String, dynamic>{};
+    return GastosFijosMes(
+      mes: _txt(j['mes']) ?? '',
+      gastos: _lista(j['gastos']).map(GastoFijo.fromJson).toList(),
+      total: _num(t['total']),
+      cobrado: _num(t['cobrado']),
+      pendiente: _num(t['pendiente']),
+    );
+  }
+}
+
+/// Un gasto fijo (arriendo, Netflix...) con su estado del mes. Los pagos por partes no son gastos fijos.
+class GastoFijo {
+  const GastoFijo({
+    required this.id,
+    required this.nombre,
+    required this.monto,
+    required this.montoAproximado,
+    required this.frecuencia,
+    required this.activo,
+    required this.estado,
+    this.categoriaId,
+    this.categoria,
+    this.cuentaId,
+    this.cuenta,
+    this.diaPago,
+    this.mesInicio,
+    this.glosa,
+    this.fechaEsperada,
+    this.atrasado = false,
+    this.fechaCobro,
+    this.montoCobrado,
+    this.cobroDistinto,
+  });
+
+  final int id;
+  final String nombre;
+  final num monto;
+  final bool montoAproximado;
+  final String frecuencia;
+  final bool activo;
+
+  /// 'cobrado' | 'pendiente' | 'pausado' | 'no_aplica'
+  final String estado;
+  final int? categoriaId;
+  final String? categoria;
+  final int? cuentaId;
+  final String? cuenta;
+  final int? diaPago;
+  final int? mesInicio;
+
+  /// La glosa con que se reconoce en las cartolas (opcional).
+  final String? glosa;
+  final String? fechaEsperada;
+  final bool atrasado;
+  final String? fechaCobro;
+  final num? montoCobrado;
+
+  /// Hay un cobro con su glosa pero con otro monto: no se da por cobrado.
+  final num? cobroDistinto;
+
+  factory GastoFijo.fromJson(Map<String, dynamic> j) => GastoFijo(
+        id: _int(j['id']),
+        nombre: _txt(j['nombre']) ?? '',
+        monto: _num(j['monto']),
+        montoAproximado: j['monto_aproximado'] == true,
+        frecuencia: _txt(j['frecuencia']) ?? 'mensual',
+        activo: j['activo'] != false,
+        estado: _txt(j['estado']) ?? 'pendiente',
+        categoriaId: j['categoria_id'] == null ? null : _int(j['categoria_id']),
+        categoria: _txt(j['categoria']),
+        cuentaId: j['cuenta_id'] == null ? null : _int(j['cuenta_id']),
+        cuenta: _txt(j['cuenta']),
+        diaPago: j['dia_pago'] == null ? null : _int(j['dia_pago']),
+        mesInicio: j['mes_inicio'] == null ? null : _int(j['mes_inicio']),
+        glosa: _txt(j['glosa']),
+        fechaEsperada: _txt(j['fecha_esperada']),
+        atrasado: j['atrasado'] == true,
+        fechaCobro: _txt(j['fecha_cobro']),
+        montoCobrado: j['monto_cobrado'] == null ? null : _num(j['monto_cobrado']),
+        cobroDistinto: j['cobro_distinto'] is Map ? _num((j['cobro_distinto'] as Map)['monto']) : null,
+      );
+}
+
 class Resumen {
   const Resumen({
     required this.mes,
@@ -81,6 +178,7 @@ class Resumen {
     required this.gastosPorCategoria,
     required this.tarjetas,
     this.plan,
+    this.gastosFijos,
     this.ultimoSueldo,
     this.totalDebes,
     this.totalTeDeben,
@@ -101,6 +199,9 @@ class Resumen {
 
   /// El resumen del plan de ahorro del mes tal como lo entrega la API (null si no está configurado).
   final Map<String, dynamic>? plan;
+
+  /// Los gastos fijos del mes: total (cobrado + pendiente), cobrado y pendiente (null si la API no los trae).
+  final Map<String, dynamic>? gastosFijos;
 
   /// El último sueldo guardado (null si todavía no hay).
   final UltimoIngreso? ultimoSueldo;
@@ -123,6 +224,7 @@ class Resumen {
         gastosPorCategoria: _lista(j['gastos_por_categoria']).map(GastoCategoria.fromJson).toList(),
         tarjetas: _lista(j['tarjetas']).map(Tarjeta.fromJson).toList(),
         plan: j['plan'] is Map ? Map<String, dynamic>.from(j['plan'] as Map) : null,
+        gastosFijos: j['gastos_fijos'] is Map ? Map<String, dynamic>.from(j['gastos_fijos'] as Map) : null,
         ultimoSueldo: UltimoIngreso.desde(j['ultimo_sueldo']),
         totalDebes: j['deudas'] is Map ? _num((j['deudas'] as Map)['debes']) : null,
         totalTeDeben: j['deudas'] is Map ? _num((j['deudas'] as Map)['te_deben']) : null,

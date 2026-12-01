@@ -12,6 +12,7 @@ import { rutasSistema } from './sistema.js';
 import { rutasMovimientos, rutasResumen, rutasCategorias, rutasCuotas, rutasDeudas } from './recursos.js';
 import { rutasCuentas, rutasTarjetas } from './cuentasApi.js';
 import { rutasCargas } from './cargasApi.js';
+import { rutasGastosFijos } from './gastosFijosApi.js';
 import { rutasRespaldosIngreso, rutasIngresos, rutasArchivosFirmados } from './respaldosIngresoApi.js';
 import { rutasAhorros } from './ahorrosApi.js';
 import { rutasSincronizar, rutasSincronizaciones } from './sincronizarApi.js';
@@ -59,6 +60,7 @@ export function crearRouterApi({ env = process.env, deps }) {
   protegido.use('/resumen', rutasResumen());
   protegido.use('/movimientos', rutasMovimientos());
   protegido.use('/cuotas', rutasCuotas());
+  protegido.use('/gastos-fijos', rutasGastosFijos());
   protegido.use('/deudas', rutasDeudas());
   protegido.use('/categorias', rutasCategorias());
   protegido.use('/cuentas', rutasCuentas());

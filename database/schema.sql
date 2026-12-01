@@ -160,12 +160,21 @@ CREATE TABLE IF NOT EXISTS gastos_fijos (
   palabras_clave VARCHAR(255) NULL,
   destinatario VARCHAR(100) NULL,
   destinatario_id INT NULL,
+  frecuencia VARCHAR(12) NOT NULL DEFAULT 'mensual',
+  mes_inicio TINYINT NULL,
+  monto_aproximado BOOLEAN NOT NULL DEFAULT FALSE,
   activo BOOLEAN NOT NULL DEFAULT TRUE,
   creado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   actualizado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   FOREIGN KEY (categoria_id) REFERENCES categorias(id) ON DELETE SET NULL,
   FOREIGN KEY (cuenta_id) REFERENCES cuentas(id) ON DELETE SET NULL,
   INDEX idx_activo (activo)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Glosas que se propusieron como gasto fijo y se dijo que no (no se vuelven a proponer)
+CREATE TABLE IF NOT EXISTS fijos_descartados (
+  clave VARCHAR(100) PRIMARY KEY,
+  creado BIGINT NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- Mis datos de transferencia (los que entrego para que me depositen), uno por cuenta o institución

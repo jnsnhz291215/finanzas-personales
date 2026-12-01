@@ -22,6 +22,7 @@ import { nombreRespaldoBorrado, validarCarpetaStorage, borradoEnCurso } from './
 import { describirError } from './telegram/errores.js';
 
 const MOVIMIENTOS = [
+  'fijos_descartados',
   'calces_rechazados',
   'cartolas_postergadas',
   'sincronizaciones',

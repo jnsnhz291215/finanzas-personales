@@ -386,6 +386,8 @@ export async function registrarImportacion({ archivo, hash, cuentaId, movimiento
   } catch (error) {
     console.error('Error al buscar traspasos:', error.code ?? error.name);
   }
+  // Si una glosa ya se repite en 3 o más meses, se propone como gasto fijo (la pregunta queda en /pendientes y en la app). Sin esperar.
+  import('./gastosFijos.js').then(g => g.proponerGastosFijos()).catch(error => console.error('Error al proponer gastos fijos:', error.code ?? error.name));
 
   return { importados: registrados.length, registrados, archivoId: registro.insertId, duplicados };
 }

@@ -19,7 +19,7 @@ async function consulta() {
 }
 
 /** Motivos que tienen su propio flujo de preguntas: nunca se agrupan ni se aceptan en bloque */
-const FLUJOS_ESPECIALES = ['posible_traspaso', 'traspaso_sin_par', 'cuota_mp', 'cartola_adelantada', 'pago_cartola', 'cartola_sin_vencer', 'ocr_inseguro', 'sincronizacion'];
+const FLUJOS_ESPECIALES = ['posible_traspaso', 'traspaso_sin_par', 'cuota_mp', 'cartola_adelantada', 'pago_cartola', 'cartola_sin_vencer', 'ocr_inseguro', 'sincronizacion', 'propuesta_fijo'];
 
 export const esFlujoEspecial = (m) => FLUJOS_ESPECIALES.includes(m.motivo_codigo);
 
@@ -43,6 +43,7 @@ export function razonDeDuda(m) {
     case 'cuota_mp': return 'cuota de Mercado Pago por revisar';
     case 'ocr_inseguro': return 'monto o fecha leídos con poca seguridad';
     case 'sincronizacion': return 'lo encontró Sincronizar';
+    case 'propuesta_fijo': return 'posible gasto fijo por confirmar';
     default: return m.motivo ? String(m.motivo).replace(/\.$/, '').toLowerCase() : 'duda';
   }
 }

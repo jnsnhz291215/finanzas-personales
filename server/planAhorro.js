@@ -116,6 +116,24 @@ export function validarGastoFijo(datos) {
     if (destinatarioId !== null && !Number.isInteger(destinatarioId)) destinatarioId = null;
   }
 
+  // Frecuencia (mensual por defecto), mes desde el que cuenta un gasto no mensual y si el monto es aproximado: solo si vienen
+  const extra = {};
+  if (datos && datos.frecuencia !== undefined && datos.frecuencia !== null && datos.frecuencia !== '') {
+    if (!['mensual', 'bimestral', 'trimestral', 'semestral', 'anual'].includes(datos.frecuencia)) {
+      return { ok: false, error: 'La frecuencia debe ser mensual, bimestral, trimestral, semestral o anual' };
+    }
+    extra.frecuencia = datos.frecuencia;
+  }
+  if (datos && 'mes_inicio' in datos) {
+    const mes = datos.mes_inicio === null || datos.mes_inicio === '' ? null : aNumero(datos.mes_inicio);
+    if (mes !== null && (!Number.isInteger(mes) || mes < 1 || mes > 12)) return { ok: false, error: 'El mes de inicio debe estar entre 1 y 12' };
+    extra.mes_inicio = mes;
+  }
+  if (datos && datos.monto_aproximado !== undefined && datos.monto_aproximado !== null) {
+    if (![true, false, 0, 1, '0', '1', 'true', 'false'].includes(datos.monto_aproximado)) return { ok: false, error: 'monto_aproximado debe ser verdadero o falso' };
+    extra.monto_aproximado = datos.monto_aproximado === true || datos.monto_aproximado === 1 || datos.monto_aproximado === '1' || datos.monto_aproximado === 'true';
+  }
+
   return {
     ok: true,
     valores: {
@@ -125,6 +143,7 @@ export function validarGastoFijo(datos) {
       categoria_id: categoriaId,
       cuenta_id: cuentaId,
       palabras_clave: palabrasClave || null,
+      ...extra,
       ...(destinatario !== undefined ? { destinatario, destinatario_id: destinatario ? destinatarioId : null } : {})
     }
   };
@@ -190,7 +209,7 @@ export function esGastoFijo(movimiento, gastosFijos) {
  * @param {number|null} p.saldoAhorro saldo real del ahorro (null = sin datos)
  * @param {number|null} p.variacionAhorro variación del mes del ahorro (null = sin datos)
  */
-export function calcularPlan({ plan, gastosFijos = [], cuotas = [], ingresosReales = 0, gastos = [], hoy, saldoAhorro = null, variacionAhorro = null }) {
+export function calcularPlan({ plan, gastosFijos = [], cuotas = [], ingresosReales = 0, gastos = [], hoy, saldoAhorro = null, variacionAhorro = null, fijosMes = null }) {
   const mes = infoMes(hoy);
   const fijosActivos = gastosFijos.filter(f => f.activo === undefined || f.activo === true || Number(f.activo) === 1);
 
@@ -215,7 +234,12 @@ export function calcularPlan({ plan, gastosFijos = [], cuotas = [], ingresosReal
 
   const metaAhorro = ingreso * pct.ahorro / 100;
   const presupuestoFijos = ingreso * pct.fijos / 100;
-  const fijosReales = activos.reduce((suma, f) => suma + Number(f.monto), 0);
+  // Con el estado del mes (gastos fijos cobrados y pendientes), los gastos fijos suman lo que ya se cobró de verdad más lo que falta por cobrar: el «disponible
+  // para gastar» descuenta los pendientes del mes. Las cuotas siguen contando completas, y los que no tocan este mes (bimestrales, anuales) no cuentan.
+  const montoCuotas = fijosDeCuotas.reduce((suma, f) => suma + Number(f.monto), 0);
+  const fijosReales = fijosMes
+    ? montoCuotas + Number(fijosMes.cobrado) + Number(fijosMes.pendiente)
+    : activos.reduce((suma, f) => suma + Number(f.monto), 0);
   const presupuestoLibre = ingreso - metaAhorro - fijosReales;
 
   let gastadoLibre = 0;
@@ -279,6 +303,7 @@ export function calcularPlan({ plan, gastosFijos = [], cuotas = [], ingresosReal
       real: Math.round(fijosReales),
       diferencia: Math.round(presupuestoFijos - fijosReales),
       cantidad: activos.length,
+      ...(fijosMes ? { cobrado: Math.round(Number(fijosMes.cobrado)), pendiente: Math.round(Number(fijosMes.pendiente)) } : {}),
       gastadoEsteMes: Math.round(gastadoFijo),
       cuotas: {
         cantidad: fijosDeCuotas.length,
@@ -363,17 +388,19 @@ export async function listarGastosFijos({ incluirInactivos = false } = {}) {
   return filas.map(normalizarFijo);
 }
 
-export async function crearGastoFijo({ nombre, monto, dia_pago, categoria_id, cuenta_id, palabras_clave, destinatario = null, destinatario_id = null }) {
+export async function crearGastoFijo({ nombre, monto, dia_pago, categoria_id, cuenta_id, palabras_clave, destinatario = null, destinatario_id = null, frecuencia = 'mensual', mes_inicio = null, monto_aproximado = false }) {
   const query = await consulta();
+  // Un gasto que no es mensual cuenta desde el mes en que se crea, salvo que se diga otro
+  const inicio = frecuencia !== 'mensual' ? (mes_inicio ?? Number(fechaHoySantiago().slice(5, 7))) : mes_inicio;
   const [resultado] = await query(
-    `INSERT INTO gastos_fijos (nombre, monto, dia_pago, categoria_id, cuenta_id, palabras_clave, destinatario, destinatario_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    [nombre, monto, dia_pago, categoria_id, cuenta_id, palabras_clave ?? null, destinatario, destinatario_id]
+    `INSERT INTO gastos_fijos (nombre, monto, dia_pago, categoria_id, cuenta_id, palabras_clave, destinatario, destinatario_id, frecuencia, mes_inicio, monto_aproximado)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [nombre, monto, dia_pago, categoria_id, cuenta_id, palabras_clave ?? null, destinatario, destinatario_id, frecuencia, inicio, monto_aproximado ? 1 : 0]
   );
   return resultado.insertId;
 }
 
-export async function actualizarGastoFijo(id, { nombre, monto, dia_pago, categoria_id, cuenta_id, palabras_clave, destinatario, destinatario_id }, activo = true) {
+export async function actualizarGastoFijo(id, { nombre, monto, dia_pago, categoria_id, cuenta_id, palabras_clave, destinatario, destinatario_id, frecuencia, mes_inicio, monto_aproximado }, activo = true) {
   const query = await consulta();
   await query(
     `UPDATE gastos_fijos
@@ -382,6 +409,10 @@ export async function actualizarGastoFijo(id, { nombre, monto, dia_pago, categor
      WHERE id = ?`,
     [nombre, monto, dia_pago, categoria_id, cuenta_id, palabras_clave ?? null, activo ? 1 : 0, id]
   );
+  // La frecuencia, el mes de inicio y el monto aproximado solo se tocan si vienen
+  if (frecuencia !== undefined) await query('UPDATE gastos_fijos SET frecuencia = ? WHERE id = ?', [frecuencia, id]);
+  if (mes_inicio !== undefined) await query('UPDATE gastos_fijos SET mes_inicio = ? WHERE id = ?', [mes_inicio, id]);
+  if (monto_aproximado !== undefined) await query('UPDATE gastos_fijos SET monto_aproximado = ? WHERE id = ?', [monto_aproximado ? 1 : 0, id]);
   // El destinatario solo se toca si viene (editar otros campos no lo borra)
   if (destinatario !== undefined) {
     await query('UPDATE gastos_fijos SET destinatario = ?, destinatario_id = ? WHERE id = ?', [destinatario, destinatario_id ?? null, id]);
@@ -442,10 +473,21 @@ export async function obtenerPlan(hoy = fechaHoySantiago()) {
     gastos,
     hoy,
     saldoAhorro,
-    variacionAhorro
+    variacionAhorro,
+    fijosMes: (await estadoDeFijos(hoy))?.totales ?? null
   });
 
   return { plan, gastosFijos, resumen };
+}
+
+/** El estado del mes de los gastos fijos (null si no se pudo calcular: el plan sigue con la suma de siempre) */
+async function estadoDeFijos(hoy) {
+  try {
+    return await (await import('./gastosFijos.js')).estadoDelMes(hoy.slice(0, 7), hoy);
+  } catch (error) {
+    console.error('Error al calcular el estado de los gastos fijos:', error.code ?? error.name);
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------

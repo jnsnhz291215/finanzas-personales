@@ -467,6 +467,20 @@ if (MOTOR_ELEGIDO === 'mariadb') {
     const tiene = (tabla, columna) => filas.some(f => f.tabla === tabla && f.columna === columna);
     if (!tiene('gastos_fijos', 'destinatario')) await connection.query('ALTER TABLE gastos_fijos ADD COLUMN destinatario VARCHAR(100) NULL');
     if (!tiene('gastos_fijos', 'destinatario_id')) await connection.query('ALTER TABLE gastos_fijos ADD COLUMN destinatario_id INT NULL');
+    // Frecuencia (mensual por defecto), mes desde el que cuenta un gasto no mensual y si el monto es aproximado
+    const [extra] = await connection.query(
+      `SELECT COLUMN_NAME AS columna FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'gastos_fijos'
+         AND COLUMN_NAME IN ('frecuencia', 'mes_inicio', 'monto_aproximado')`
+    );
+    const tieneExtra = (c) => extra.some(f => f.columna === c);
+    if (!tieneExtra('frecuencia')) await connection.query(`ALTER TABLE gastos_fijos ADD COLUMN frecuencia VARCHAR(12) NOT NULL DEFAULT 'mensual'`);
+    if (!tieneExtra('mes_inicio')) await connection.query('ALTER TABLE gastos_fijos ADD COLUMN mes_inicio TINYINT NULL');
+    if (!tieneExtra('monto_aproximado')) await connection.query('ALTER TABLE gastos_fijos ADD COLUMN monto_aproximado BOOLEAN NOT NULL DEFAULT FALSE');
+    // Las glosas que se propusieron como gasto fijo y se dijo que no
+    await connection.query(`CREATE TABLE IF NOT EXISTS fijos_descartados (
+      clave VARCHAR(100) PRIMARY KEY,
+      creado BIGINT NOT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
     if (!tiene('movimientos', 'gasto_fijo_id')) {
       await connection.query('ALTER TABLE movimientos ADD COLUMN gasto_fijo_id INT NULL, ADD INDEX idx_movimientos_gasto_fijo (gasto_fijo_id)');
     }

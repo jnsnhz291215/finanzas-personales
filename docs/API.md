@@ -283,6 +283,40 @@ curl -H "Authorization: Bearer $TOKEN" http://192.168.0.10:3010/api/v1/cuentas
 { "categorias": [{ "id": 3, "nombre": "Comida" }, { "id": 4, "nombre": "Cuentas y Servicios" }] }
 ```
 
+## Gastos fijos
+
+Lo que pagas todos los meses (arriendo, Netflix, internet...), con su estado de cada mes. Usa la tabla `gastos_fijos` de siempre (la del plan de ahorro y de `/fijo` en Telegram), con tres columnas nuevas: `frecuencia` (`mensual` por defecto, o `bimestral`, `trimestral`, `semestral`, `anual`), `mes_inicio` (desde qué mes cuenta uno no mensual) y `monto_aproximado`. La **glosa de calce** es `palabras_clave` (en la API, `glosa`; si falta se usa el nombre). **Los pagos por partes no son gastos fijos**: no se mezclan, aunque se cobren todos los meses.
+
+### `GET /api/v1/gastos-fijos?mes=AAAA-MM`
+
+```json
+{ "mes": "2026-11",
+  "gastos": [{ "id": 3, "nombre": "Netflix", "monto": 9990, "monto_aproximado": true, "categoria_id": null, "categoria": null, "cuenta_id": 4, "cuenta": "Credito chile",
+               "dia_pago": 5, "frecuencia": "mensual", "mes_inicio": null, "glosa": "netflix", "destinatario": null, "activo": true, "aplica": true,
+               "estado": "cobrado", "fecha_esperada": "2026-11-05", "atrasado": false, "movimiento_id": 812, "fecha_cobro": "2026-11-05", "monto_cobrado": 9990, "cobro_distinto": null }],
+  "totales": { "total": 359990, "cobrado": 9990, "pendiente": 350000, "cantidad": 2, "cobrados": 1, "pendientes": 1, "atrasados": 0 } }
+```
+
+- `estado`: `cobrado` (hay un cargo del mes con su glosa y un monto parecido —±10 % si es aproximado, ±2 % si no—, o uno marcado como su pago), `pendiente` (con `fecha_esperada` y `atrasado` si ya pasó), `pausado` o `no_aplica` (un gasto bimestral, trimestral... que no toca ese mes). `cobro_distinto` avisa de un cargo con la glosa pero con otro monto, que no se da por cobrado.
+- `totales.total` = lo cobrado de verdad + lo pendiente; no cuenta lo pausado ni lo que no toca.
+
+### `POST /api/v1/gastos-fijos`, `PATCH /api/v1/gastos-fijos/:id`, `DELETE /api/v1/gastos-fijos/:id`
+
+Campos: `nombre` y `monto` (obligatorios al crear), `monto_aproximado`, `categoria_id`, `cuenta_id`, `dia_pago` (1 a 31), `frecuencia`, `mes_inicio` (1 a 12), `glosa`. `PATCH` cambia solo lo que mandes; `activo: false` lo **pausa** (deja de contar en el plan) y `activo: true` lo reactiva. `DELETE` lo **elimina** (los movimientos no se tocan). `POST` y `PATCH` responden `{ gasto }` con su estado del mes. `/api/plan-ahorro` y `/api/gastos-fijos` (las rutas antiguas) siguen igual.
+
+### Plan y resumen
+
+- **Plan**: «Disponible para gastar» descuenta lo ya cobrado de los gastos fijos del mes más lo pendiente (las cuotas siguen contando como antes). `plan.fijos` trae además `cobrado` y `pendiente`.
+- **Resumen**: `GET /resumen` trae `gastos_fijos` con los mismos totales del mes, para la tarjeta «Gastos fijos».
+
+### Detección
+
+Al terminar una carga o importar una cartola, si una glosa se repite en **3 o más meses seguidos** con un monto parecido (±10 %) y todavía no es un gasto fijo, queda una pregunta en espera (`motivo_codigo: "propuesta_fijo"`): «Netflix aparece todos los meses por ~$9.990, ¿lo marco como gasto fijo?». Aparece en `/pendientes` y en «Revisar en espera» (nunca entra en «Sí, todos»). Aceptar crea el gasto fijo (mensual, aproximado, con ese día); descartar guarda la glosa en `fijos_descartados` y no se vuelve a proponer. Las compras en cuotas (`x/y`) y Mercado Crédito nunca se proponen.
+
+### Telegram
+
+`/fijos` lista los gastos con su estado del mes y los totales; `/fijo arriendo 350 mil el 5` o la frase «fijo netflix 9990 día 5» agrega uno.
+
 ## Escritura básica
 
 ### `POST /api/v1/movimientos`

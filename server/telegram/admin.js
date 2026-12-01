@@ -568,20 +568,23 @@ export function crearAdmin(ctx) {
   }
 
   async function listarFijos(chatId) {
-    const fijos = await listarGastosFijos();
-    if (fijos.length === 0) {
-      await enviar(chatId, 'No tienes gastos fijos. Agrega uno con /fijo arriendo 350 mil el 5.');
+    const { estadoDelMes, estadoDeFijoTexto } = await import('../gastosFijos.js');
+    const { mes, gastos, totales } = await estadoDelMes();
+    const fijos = gastos.filter(f => f.activo);
+    if (gastos.length === 0) {
+      await enviar(chatId, 'No tienes gastos fijos. Agrega uno con /fijo arriendo 350 mil el 5, o con una frase: fijo netflix 9990 día 5.');
       return;
     }
-    const total = fijos.reduce((suma, f) => suma + f.monto, 0);
+    // Cada gasto con su estado de este mes: cobrado (con su fecha) o pendiente (con la fecha esperada)
+    const lineas = gastos.map((f, i) => `${i + 1}. <b>${esc(f.nombre)}</b> - ${f.monto_aproximado ? '~' : ''}${dinero(f.monto)}${f.frecuencia !== 'mensual' ? ` (${f.frecuencia})` : ''} - ${esc(estadoDeFijoTexto(f))}`);
     await enviar(chatId,
-      '<b>Tus gastos fijos:</b>\n\n' + fijos.map((f, i) => lineaFijo(f, `${i + 1}. `)).join('\n') +
-      `\n\nTotal: ${dinero(total)}`,
+      `<b>Gastos fijos de ${mes.split('-').reverse().join('-')}:</b>\n\n` + lineas.join('\n') +
+      `\n\nEste mes: ${dinero(totales.total)} · cobrado ${dinero(totales.cobrado)} · pendiente ${dinero(totales.pendiente)}`,
       {
         reply_markup: {
-          inline_keyboard: conCerrar(fijos.map((f, i) => [
-            { text: `Editar ${i + 1}. ${f.nombre}`.slice(0, 30), callback_data: `fje_${f.id}` },
-            { text: `Desactivar ${i + 1}`, callback_data: `fjd_${f.id}` }
+          inline_keyboard: conCerrar(fijos.map((f) => [
+            { text: `Editar ${f.nombre}`.slice(0, 30), callback_data: `fje_${f.id}` },
+            { text: `Pausar ${f.nombre}`.slice(0, 30), callback_data: `fjd_${f.id}` }
           ]))
         }
       }

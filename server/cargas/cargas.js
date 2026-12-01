@@ -297,6 +297,10 @@ export async function descartarEspera(id) {
   if (m?.motivo_codigo === 'pago_cartola') {
     await (await import('../sincronizacion.js')).rechazarPagoCartola(id);
   }
+  // «No es un gasto fijo»: esa glosa no se vuelve a proponer
+  if (m?.motivo_codigo === 'propuesta_fijo') {
+    await (await import('../gastosFijos.js')).descartarPropuestaFijo(m.datos?.clave);
+  }
   await marcar(id, 'descartado');
   return cerrarSiCompleta(m?.carga_id);
 }
@@ -316,6 +320,13 @@ export async function aceptarEspera(id, { forzarCuota = false, cuotasFaltan = nu
     if (!r.ok) return r;
     await cerrarSiCompleta(m.carga_id);
     return { ok: true, postergada: true, hasta: r.hasta };
+  }
+  if (m.motivo_codigo === 'propuesta_fijo') {
+    const r = await (await import('../gastosFijos.js')).aceptarPropuestaFijo(m);
+    if (!r.ok) return r;
+    await marcar(id, 'aceptado');
+    await cerrarSiCompleta(m.carga_id);
+    return { ok: true, gastoFijoId: r.gastoFijoId, gastoFijo: true };
   }
   if (m.motivo_codigo === 'pago_cartola') {
     const elegido = movimientoPagoId ?? (m.datos?.candidatos?.length === 1 ? m.datos.candidatos[0].id : null);
@@ -441,6 +452,8 @@ export async function cerrarSiCompleta(cargaId) {
     // Al terminar de cargar, se busca el pago de cada cartola de crédito (por ejemplo, en la cartola de la cuenta desde donde se paga). Sin esperar.
     if (filas[0].estado !== 'terminada') {
       import('../sincronizacion.js').then(s => s.buscarPagosDeCartolasCargadas()).catch(error => console.error('Error al buscar pagos de cartolas:', error.code ?? error.name));
+      // Y si alguna glosa ya se repite en 3 o más meses, se propone como gasto fijo
+      import('../gastosFijos.js').then(g => g.proponerGastosFijos()).catch(error => console.error('Error al proponer gastos fijos:', error.code ?? error.name));
     }
   }
   return pendientes;

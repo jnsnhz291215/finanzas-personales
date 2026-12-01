@@ -19,6 +19,7 @@ const _destinos = [
   _Destino(FontAwesomeIcons.receipt, 'Movimientos'),
   _Destino(FontAwesomeIcons.piggyBank, 'Ahorros'),
   _Destino(FontAwesomeIcons.coins, 'Pagos por partes'),
+  _Destino(FontAwesomeIcons.calendarCheck, 'Gastos fijos'),
   _Destino(FontAwesomeIcons.handHoldingDollar, 'Deudas'),
   _Destino(FontAwesomeIcons.wallet, 'Cuentas'),
   _Destino(FontAwesomeIcons.fileArrowUp, 'Carga'),
