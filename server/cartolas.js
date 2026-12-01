@@ -305,9 +305,13 @@ export function separarDuplicados(movimientos, existentes) {
  * importado. `archivo` es la ruta relativa a la raíz del almacenamiento.
  * Devuelve { importados, registrados: [{ id, fecha, descripcion, monto, tipo }] }.
  */
-export async function registrarImportacion({ archivo, hash, cuentaId, movimientos: todos, resumen = null }) {
+export async function registrarImportacion({ archivo, hash, cuentaId, movimientos: todos, resumen = null, sinVencer = false, cuotas = true }) {
   const { query } = await import('./db.js');
   const path = (await import('path')).default;
+  const { tipoMovimientoDeCartola } = await import('./reglasCartola.js');
+  // En una tarjeta de crédito los abonos y pagos son pagos a la tarjeta, no ingresos
+  const [cuentas] = await query('SELECT id, nombre, nombre_mostrar, titular, tipo FROM cuentas WHERE id = ?', [cuentaId]);
+  const cuenta = cuentas[0] ?? null;
 
   // Dos cartolas que se traslapan (por ejemplo el mismo mes en dos envíos) no duplican cargos: los que ya están
   // en la cuenta (misma fecha, monto, tipo y descripción) se descartan
@@ -342,9 +346,12 @@ export async function registrarImportacion({ archivo, hash, cuentaId, movimiento
       `INSERT INTO movimientos (cuenta_id, fecha, descripcion, monto, tipo, tipo_movimiento, categoria_id, importado_de)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       // abono -> ingreso, cargo -> compra
-      [cuentaId, mov.fecha, mov.descripcion, mov.monto, mov.tipo, resolverTipos({ tipo: mov.tipo }).tipo_movimiento, categoria_id, archivo]
+      [cuentaId, mov.fecha, mov.descripcion, mov.monto, mov.tipo, tipoMovimientoDeCartola({ tipo: mov.tipo, cuentaTipo: cuenta?.tipo }), categoria_id, archivo]
     );
-    registrados.push({ id: insercion.insertId, fecha: mov.fecha, descripcion: mov.descripcion, monto: mov.monto, tipo: mov.tipo });
+    registrados.push({
+      id: insercion.insertId, fecha: mov.fecha, descripcion: mov.descripcion, monto: mov.monto, tipo: mov.tipo, cuota: mov.cuota ?? null,
+      tipo_movimiento: tipoMovimientoDeCartola({ tipo: mov.tipo, cuentaTipo: cuenta?.tipo })
+    });
   }
 
   // Período que cubre la cartola (de todo lo que traía, no solo de lo que se importó)
@@ -364,7 +371,15 @@ export async function registrarImportacion({ archivo, hash, cuentaId, movimiento
   );
 
   // Un respaldo de ingreso (liquidación, captura del abono) que estaba esperando esta cartola se liga al abono que calce; no se crea nada nuevo
-  await (await import('./respaldosIngreso.js')).ligarConMovimientos(registrados);
+  await (await import('./respaldosIngreso.js')).ligarConMovimientos(registrados.filter(r => r.tipo_movimiento !== 'pago_tarjeta'));
+  // Las compras en cuotas de una tarjeta de crédito son pagos por partes (una sola fila por compra, aunque salga en varias cartolas)
+  if (cuotas && cuenta?.tipo === 'tarjeta_credito') {
+    try {
+      await (await import('./cuotasDeCartola.js')).registrarCuotasDeCartola({ cuenta, movimientos: registrados, sinVencer });
+    } catch (error) {
+      console.error('Error al registrar las cuotas de la cartola:', error.code ?? error.name);
+    }
+  }
   try {
     await (await import('./traspasos.js')).detectarTraspasos();
   } catch (error) {

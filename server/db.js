@@ -243,6 +243,11 @@ if (MOTOR_ELEGIDO === 'mariadb') {
     const [filas] = await connection.query(
       `SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'deudas' AND COLUMN_NAME = 'grupo_id'`
     );
+    // La tarjeta de la que viene una compra en cuotas leída de una cartola
+    const [cc] = await connection.query(
+      `SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'compras_cuotas' AND COLUMN_NAME = 'cuenta_id'`
+    );
+    if (cc.length === 0) await connection.query('ALTER TABLE compras_cuotas ADD COLUMN cuenta_id INT NULL');
     if (filas.length === 0) {
       await connection.query('ALTER TABLE deudas ADD COLUMN grupo_id INT NULL');
       const [n] = await connection.query('SELECT COUNT(*) AS n FROM deudas');

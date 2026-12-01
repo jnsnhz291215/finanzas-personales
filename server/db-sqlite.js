@@ -478,6 +478,9 @@ function migrarBotonesTemporales(database) {
  * deuda también pueda ir en un grupo (grupos_cuotas) como las compras.
  */
 function migrarPagosPorPartes(database) {
+  // La tarjeta de la que viene una compra en cuotas leída de una cartola
+  const comprasCols = database.prepare('PRAGMA table_info(compras_cuotas)').all().map(c => c.name);
+  if (!comprasCols.includes('cuenta_id')) database.exec('ALTER TABLE compras_cuotas ADD COLUMN cuenta_id INTEGER');
   const columnas = database.prepare('PRAGMA table_info(deudas)').all().map(c => c.name);
   if (!columnas.includes('grupo_id')) {
     database.exec('ALTER TABLE deudas ADD COLUMN grupo_id INTEGER');

@@ -18,7 +18,7 @@ async function consulta() {
 }
 
 const COLUMNAS = `id, alias, alias_cartola, nombre_mostrar, grupo_id, acreedor, monto_total, monto_cuota, total_cuotas,
-  cuotas_pagadas, fecha_inicio, dia_pago, terminada, activa`;
+  cuotas_pagadas, fecha_inicio, dia_pago, terminada, activa, cuenta_id`;
 
 function normalizarFila(f) {
   return {

@@ -26,12 +26,15 @@ export async function totalesDelMes(anio, mes) {
   const { desde, hasta } = rangoDelMes(anio, mes);
   const { cuentaPrincipal } = await import('./cuentasTarjetas.js');
   const principal = await cuentaPrincipal();
+  const { idsDeLaPrincipal } = await import('./cuentasTarjetas.js');
+  // La principal y sus tarjetas de débito vinculadas cuentan como una sola cuenta
+  const ids = await idsDeLaPrincipal(principal);
   const contable = sqlContable();
-  const sumar = async (tipo, cuentaId, distinto = false) => {
-    const filtro = cuentaId ? `AND cuenta_id ${distinto ? '<>' : '='} ?` : '';
+  const sumar = async (tipo, usarPrincipal, distinto = false) => {
+    const filtro = usarPrincipal ? `AND cuenta_id ${distinto ? 'NOT IN' : 'IN'} (${ids.map(() => '?').join(', ')})` : '';
     const [filas] = await query(
       `SELECT COALESCE(SUM(monto), 0) AS total FROM movimientos WHERE fecha BETWEEN ? AND ? AND tipo = ? AND ${contable} ${filtro}`,
-      cuentaId ? [desde, hasta, tipo, cuentaId] : [desde, hasta, tipo]
+      usarPrincipal ? [desde, hasta, tipo, ...ids] : [desde, hasta, tipo]
     );
     return Number(filas[0]?.total) || 0;
   };
@@ -43,9 +46,9 @@ export async function totalesDelMes(anio, mes) {
       aviso_principal: 'Marca tu cuenta principal para calcular tu saldo'
     };
   }
-  const ingresos = await sumar('abono', principal.id);
+  const ingresos = await sumar('abono', true);
   const gastos = await sumar('cargo');
-  const otros = await sumar('abono', principal.id, true);
+  const otros = await sumar('abono', true, true);
   return {
     ingresos, gastos, saldo: ingresos - gastos, otros_abonos: otros,
     cuenta_principal: { id: Number(principal.id), nombre: principal.nombre_mostrar || principal.nombre },

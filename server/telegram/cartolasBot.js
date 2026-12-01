@@ -25,12 +25,13 @@ import { calzarConCartola, normalizar, partirEnMensajes } from './cuotas.js';
 import { mejoresCuotasDeLote } from './terceros.js';
 import { guardarTemporal, confirmarTemporal, borrarTemporal } from '../storage.js';
 import { interpretarMovimientosCartola } from './gemini.js';
-import { formatearFechaCL } from './fechas.js';
+import { formatearFechaCL, fechaHoySantiago } from './fechas.js';
 import { buscarCuentaPorTexto } from './intenciones.js';
 import { leerContextoCartola, contextoUtil, cruzarContextoConCuentas, VENTANA_CONTEXTO_MS } from './contextoCartola.js';
 import { TIPO_DB, nombreAutomatico } from './cuentas.js';
 import { analizarArchivo, EXT_IMAGEN } from '../analisisArchivos.js';
 import { reutilizarOCrearAutomatica, esTarjeta } from '../cuentasTarjetas.js';
+import { cartolaSinVencer } from '../cartolaAdelantada.js';
 
 // Tiempo que se recuerda una importación pendiente en memoria (el archivo en tmp/ dura 24 horas)
 const ESPERA_MS = 2 * 60 * 60 * 1000;
@@ -935,7 +936,9 @@ export function crearCartolas(ctx) {
         archivo: ruta,
         hash: item.hash,
         cuentaId: cuenta.id,
-        movimientos: item.movimientos
+        movimientos: item.movimientos,
+        // Una cartola que todavía no vence está facturada, no pagada: su cuota no cuenta como pagada
+        sinVencer: cartolaSinVencer({ esEstadoTarjeta: item.esEstadoTarjeta, vencimiento: item.vencimiento, facturacion: item.facturacion, movimientos: item.movimientos }, fechaHoySantiago()).sinVencer
       });
       item.duplicados = duplicados ?? 0;
       item.archivoId = archivoId;
@@ -1186,7 +1189,8 @@ export function crearCartolas(ctx) {
           archivo: ruta,
           hash: pendiente.hash,
           cuentaId: cuenta.id,
-          movimientos: pendiente.movimientos
+          movimientos: pendiente.movimientos,
+          sinVencer: cartolaSinVencer({ esEstadoTarjeta: pendiente.esEstadoTarjeta, vencimiento: pendiente.vencimiento, facturacion: pendiente.facturacion, movimientos: pendiente.movimientos }, fechaHoySantiago()).sinVencer
         });
         await editar(`Importé ${importados} movimientos en <b>${esc(cuenta.nombre)}</b>.${textoDuplicados(duplicados)}`, { chat_id: chatId, message_id: messageId });
         await vincular(chatId, [pendiente.mensajeUsuarioId, messageId], 'importacion', archivoId);

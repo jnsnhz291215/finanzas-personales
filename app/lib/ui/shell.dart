@@ -161,5 +161,5 @@ class _BarraSuperior extends StatelessWidget {
 }
 
 void _abrirSincronizar(BuildContext context) {
-  showDialog<void>(context: context, builder: (_) => const DialogoSincronizar());
+  confirmarYSincronizar(context);
 }

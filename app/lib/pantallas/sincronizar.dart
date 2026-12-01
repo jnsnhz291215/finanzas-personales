@@ -10,19 +10,19 @@ import '../api/modelos.dart';
 import '../estado/proveedores.dart';
 import '../ui/widgets.dart';
 
-/// Panel de sincronización: rango, modo, progreso, informe por cuenta e historial con Deshacer.
+/// Informe de sincronización: lo que no cuadra por cuenta y el historial con Deshacer. No tiene Desde, Hasta ni modo: se llega por «Sincronizar»
+/// (que sincroniza todo el historial en modo aplicar) o por «Ver» en el aviso. El modo revisar con fechas queda en la API y en /sincronizar de Telegram.
 class DialogoSincronizar extends ConsumerStatefulWidget {
-  const DialogoSincronizar({super.key});
+  const DialogoSincronizar({super.key, this.inicial});
+
+  /// La sincronización que se muestra al abrir.
+  final Sincronizacion? inicial;
 
   @override
   ConsumerState<DialogoSincronizar> createState() => _DialogoSincronizarState();
 }
 
 class _DialogoSincronizarState extends ConsumerState<DialogoSincronizar> {
-  final _desde = TextEditingController();
-  final _hasta = TextEditingController();
-  String _modo = 'revisar';
-  bool _ejecutando = false;
   Sincronizacion? _actual;
   List<Sincronizacion> _historial = [];
   Timer? _timer;
@@ -30,14 +30,13 @@ class _DialogoSincronizarState extends ConsumerState<DialogoSincronizar> {
   @override
   void initState() {
     super.initState();
+    _actual = widget.inicial;
     _cargarHistorial();
   }
 
   @override
   void dispose() {
     _timer?.cancel();
-    _desde.dispose();
-    _hasta.dispose();
     super.dispose();
   }
 
@@ -46,38 +45,6 @@ class _DialogoSincronizarState extends ConsumerState<DialogoSincronizar> {
       final lista = await ref.read(repositorioProvider).sincronizaciones();
       if (mounted) setState(() => _historial = lista);
     } catch (_) {}
-  }
-
-  Future<void> _ejecutar() async {
-    setState(() => _ejecutando = true);
-    try {
-      final creada = await ref.read(repositorioProvider).iniciarSincronizacion(modo: _modo, desde: _desde.text.trim(), hasta: _hasta.text.trim());
-      setState(() => _actual = creada);
-      _timer?.cancel();
-      _timer = Timer.periodic(const Duration(seconds: 2), (_) => _seguir(creada.id));
-    } catch (e) {
-      if (mounted) avisar(context, ApiError.desde(e).causa);
-      if (mounted) setState(() => _ejecutando = false);
-    }
-  }
-
-  Future<void> _seguir(int id) async {
-    try {
-      final fila = await ref.read(repositorioProvider).sincronizacion(id);
-      if (!mounted) return;
-      setState(() => _actual = fila);
-      if (!fila.enCurso) {
-        _timer?.cancel();
-        setState(() => _ejecutando = false);
-        await _cargarHistorial();
-      }
-    } catch (e) {
-      _timer?.cancel();
-      if (mounted) {
-        setState(() => _ejecutando = false);
-        avisar(context, ApiError.desde(e).causa);
-      }
-    }
   }
 
   Future<void> _deshacer(int id) async {
@@ -108,34 +75,6 @@ class _DialogoSincronizarState extends ConsumerState<DialogoSincronizar> {
               IconButton(tooltip: 'Cerrar', onPressed: () => Navigator.pop(context), icon: const FaIcon(FontAwesomeIcons.xmark, size: 16)),
             ]),
             const SizedBox(height: 8),
-            Row(children: [
-              Expanded(child: TextField(controller: _desde, decoration: const InputDecoration(labelText: 'Desde (AAAA-MM-DD)', hintText: 'Todo'))),
-              const SizedBox(width: 8),
-              Expanded(child: TextField(controller: _hasta, decoration: const InputDecoration(labelText: 'Hasta', hintText: 'Todo'))),
-            ]),
-            const SizedBox(height: 8),
-            SegmentedButton<String>(
-              segments: const [
-                ButtonSegment(value: 'revisar', label: Text('Revisar')),
-                ButtonSegment(value: 'aplicar', label: Text('Aplicar')),
-              ],
-              selected: {_modo},
-              onSelectionChanged: _ejecutando ? null : (s) => setState(() => _modo = s.first),
-            ),
-            const SizedBox(height: 8),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: FilledButton.icon(
-                onPressed: _ejecutando ? null : _ejecutar,
-                icon: const FaIcon(FontAwesomeIcons.arrowsRotate, size: 14),
-                label: const Text('Ejecutar'),
-              ),
-            ),
-            if (_actual?.enCurso == true) ...[
-              const SizedBox(height: 8),
-              const LinearProgressIndicator(),
-              Text('${_actual?.resumen['texto'] ?? 'Trabajando'}', style: Theme.of(context).textTheme.bodySmall),
-            ],
             if (_actual != null && !_actual!.enCurso) _Estado(sync: _actual!),
             const SizedBox(height: 8),
             Expanded(
@@ -202,5 +141,57 @@ class _Estado extends StatelessWidget {
       padding: const EdgeInsets.only(top: 8),
       child: Text(texto, style: Theme.of(context).textTheme.titleMedium?.copyWith(color: color, fontWeight: FontWeight.w700)),
     );
+  }
+}
+
+/// El botón «Sincronizar»: pregunta «¿Sincronizar?» (Sí / No) y, con Sí, corre en modo aplicar sobre todo el historial (el servidor deja un respaldo antes) y
+/// avisa el resultado, por ejemplo «Sincronizado: 3 corregidos, 2 en Pendientes». Si quedaron cosas por revisar, el aviso trae «Ver» y abre el informe.
+Future<void> confirmarYSincronizar(BuildContext context) async {
+  final repo = ProviderScope.containerOf(context).read(repositorioProvider);
+  final messenger = ScaffoldMessenger.of(context);
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('¿Sincronizar?'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('No')),
+        FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Sí')),
+      ],
+    ),
+  );
+  if (ok != true) return;
+  messenger
+    ..hideCurrentSnackBar()
+    ..showSnackBar(const SnackBar(content: Text('Sincronizando...'), duration: Duration(minutes: 5)));
+  try {
+    final creada = await repo.iniciarSincronizacion(modo: 'aplicar');
+    Sincronizacion fila = creada;
+    // Se espera a que termine (cada 2 segundos, hasta 15 minutos)
+    for (var i = 0; i < 450 && fila.enCurso; i++) {
+      await Future<void>.delayed(const Duration(seconds: 2));
+      fila = await repo.sincronizacion(creada.id);
+    }
+    final aplicados = (fila.resumen['aplicados'] as num?)?.toInt() ?? 0;
+    final pendientes = (fila.resumen['pendientes'] as num?)?.toInt() ?? 0;
+    messenger.hideCurrentSnackBar();
+    final texto = fila.estado == 'error'
+        ? 'No pude terminar de sincronizar: ${fila.resumen['texto'] ?? 'error'}'
+        : 'Sincronizado: $aplicados corregidos, $pendientes en Pendientes';
+    final terminada = fila;
+    messenger.showSnackBar(SnackBar(
+      content: Text(texto),
+      duration: const Duration(seconds: 12),
+      action: (pendientes > 0 || fila.estado == 'error')
+          ? SnackBarAction(
+              label: 'Ver',
+              onPressed: () => showDialog<void>(context: navigator.context, builder: (_) => DialogoSincronizar(inicial: terminada)),
+            )
+          : null,
+    ));
+  } catch (e) {
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(ApiError.desde(e).causa)));
   }
 }

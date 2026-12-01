@@ -82,6 +82,16 @@ export const TAREAS = [
     }
   },
   {
+    id: 'corregir_datos',
+    etiqueta: 'Corregir datos de cartolas',
+    descripcion: 'Pasa cada cartola a la tarjeta con sus mismos últimos 4, reclasifica como pago de tarjeta los abonos de tarjetas de crédito que quedaron como ingreso y convierte sus compras en cuotas en pagos por partes. Se puede repetir sin problema; dice cuántas filas cambió. Sincronizar hace lo mismo.',
+    confirmar: true,
+    async ejecutar() {
+      const { ejecutarCorrecciones, lineasDeCorrecciones } = await import('../correccionesDatos.js');
+      return lineasDeCorrecciones(await ejecutarCorrecciones({ aplicar: true }));
+    }
+  },
+  {
     id: 'restaurar_respaldo',
     etiqueta: 'Restaurar respaldo',
     descripcion: 'Lista los 5 respaldos de borrado más recientes y restaura uno (reemplaza los datos de ahora). Pide confirmación y un código que llega por Telegram.',

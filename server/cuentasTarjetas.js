@@ -35,6 +35,17 @@ export async function cuentaPrincipal() {
   return filas[0] ? { ...filas[0], id: Number(filas[0].id) } : null;
 }
 
+/**
+ * Los ids que cuentan como «la cuenta principal»: ella y sus tarjetas de DÉBITO vinculadas (un gasto o un abono con la débito es plata de esa cuenta).
+ * Una tarjeta de crédito vinculada NO entra: sus compras son gastos y sus pagos son pago_tarjeta, nunca ingresos de la principal.
+ */
+export async function idsDeLaPrincipal(principal) {
+  if (!principal) return [];
+  const query = await consulta();
+  const [filas] = await query(`SELECT id FROM cuentas WHERE tipo = 'tarjeta_debito' AND cuenta_vinculada_id = ? AND activa = 1`, [principal.id]);
+  return [Number(principal.id), ...filas.map(f => Number(f.id))];
+}
+
 /** Marca una cuenta como principal y desmarca la anterior. `false` solo quita la marca de esta. */
 export async function marcarPrincipal(id, valor) {
   const actual = await obtenerFila(id);

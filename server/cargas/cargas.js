@@ -13,6 +13,8 @@ import { describirError } from '../telegram/errores.js';
 import { guardarBuffer } from '../storage.js';
 import { insertarMovimiento } from '../movimientosDominio.js';
 import { resolverTipos } from '../tiposMovimiento.js';
+import { tipoMovimientoDeCartola } from '../reglasCartola.js';
+import { registrarCuotasDeCartola } from '../cuotasDeCartola.js';
 import { registrarPagoCuota, obtenerCompra, fijarCuotasPagadas } from '../cuotas.js';
 import { evaluarNumeroCuota } from '../telegram/terceros.js';
 
@@ -335,7 +337,23 @@ export async function aceptarEspera(id, { forzarCuota = false, cuotasFaltan = nu
   if (!m.cuenta_id) return { ok: false, motivo: 'sin_cuenta' };
 
   let movimientoId;
-  if (m.compra_cuota_id && m.cuota && m.tipo === 'cargo') {
+  const query = await consulta();
+  const [cuentas] = await query('SELECT id, nombre, nombre_mostrar, titular, tipo FROM cuentas WHERE id = ?', [m.cuenta_id]);
+  const cuenta = cuentas[0] ?? null;
+  const esTarjetaCredito = cuenta?.tipo === 'tarjeta_credito';
+  const tipoMovimiento = tipoMovimientoDeCartola({ tipo: m.tipo, cuentaTipo: cuenta?.tipo });
+
+  // Una compra en cuotas de una tarjeta de crédito: es un movimiento normal de esa tarjeta y, aparte, un pago por partes (cuota_fija) que avanza
+  if (esTarjetaCredito && m.tipo === 'cargo' && m.cuota) {
+    movimientoId = await insertarMovimiento({
+      cuenta_id: m.cuenta_id, fecha: m.fecha, descripcion: m.descripcion, monto: m.monto, tipo: m.tipo, tipo_movimiento: tipoMovimiento, categoria_id: m.categoria_id
+    });
+    // Si la cartola aún no vence, la cuota que trae no cuenta como pagada (salvo que se haya confirmado que ya se pagó)
+    const sinVencer = m.motivo_codigo === 'cartola_sin_vencer' && !forzarCuota;
+    await registrarCuotasDeCartola({
+      cuenta, sinVencer, movimientos: [{ id: movimientoId, fecha: m.fecha, descripcion: m.descripcion, monto: m.monto, tipo: m.tipo, cuota: { actual: m.cuota.numero, total: m.cuota.total } }]
+    });
+  } else if (m.compra_cuota_id && m.cuota && m.tipo === 'cargo') {
     const compra = await obtenerCompra(m.compra_cuota_id);
     if (compra) {
       const eva = evaluarNumeroCuota(compra, m.cuota.numero);
@@ -356,7 +374,7 @@ export async function aceptarEspera(id, { forzarCuota = false, cuotasFaltan = nu
   if (!movimientoId) {
     movimientoId = await insertarMovimiento({
       cuenta_id: m.cuenta_id, fecha: m.fecha, descripcion: m.descripcion, monto: m.monto, tipo: m.tipo,
-      tipo_movimiento: resolverTipos({ tipo: m.tipo }).tipo_movimiento, categoria_id: m.categoria_id
+      tipo_movimiento: tipoMovimiento, categoria_id: m.categoria_id
     });
   }
   await marcar(id, 'aceptado', { movimientoId });

@@ -84,7 +84,7 @@ describe('botones con vencimiento', () => {
 
 describe('/mantenimiento', () => {
   test('solo hay una lista cerrada de tareas y un id desconocido no se ejecuta', () => {
-    expect(TAREAS.map(t => t.id)).toEqual(['fechas_contar', 'fechas_aplicar', 'gemini_probar', 'errores_ver', 'app_compilar', 'restaurar_respaldo', 'flutter_version']);
+    expect(TAREAS.map(t => t.id)).toEqual(['fechas_contar', 'fechas_aplicar', 'gemini_probar', 'errores_ver', 'app_compilar', 'corregir_datos', 'restaurar_respaldo', 'flutter_version']);
     expect(tareaPorId('rm -rf /')).toBeNull();
     expect(tareaPorId('fechas_aplicar').confirmar).toBe(true);
     expect(tareaPorId('fechas_contar').confirmar).toBe(false);

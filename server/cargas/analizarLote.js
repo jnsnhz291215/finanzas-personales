@@ -23,6 +23,7 @@ import { calzarConCartola } from '../telegram/cuotas.js';
 import { describirError } from '../telegram/errores.js';
 import { fechaHoySantiago } from '../telegram/fechas.js';
 import { cartolaSinVencer, MOTIVO_SIN_VENCER } from '../cartolaAdelantada.js';
+import { glosaNormalizada, mismoValorCuota, cuotaDe } from '../reglasCartola.js';
 
 async function consulta() {
   return (await import('../db.js')).query;
@@ -44,6 +45,19 @@ export function marcarDuplicados(movimientos, existentes) {
     }
     return false;
   });
+}
+
+/** La tarjeta (de cualquier origen, activa o no) con alguno de esos últimos 4; la creada a mano gana, después la más antigua */
+async function tarjetaPorDigitos(query, digitos) {
+  const validos = [...new Set(digitos.filter(d => /^\d{4}$/.test(String(d))))];
+  if (validos.length === 0) return null;
+  const [filas] = await query(
+    `SELECT id, nombre, banco, tipo, ultimos4, ultimos4_cuenta, titular, cuenta_vinculada_id, origen, activa FROM cuentas
+     WHERE tipo LIKE 'tarjeta%' AND ultimos4 IN (${validos.map(() => '?').join(', ')})
+     ORDER BY activa DESC, CASE WHEN origen = 'manual' THEN 0 ELSE 1 END, id`,
+    validos
+  );
+  return filas[0] ? { ...filas[0], id: Number(filas[0].id) } : null;
 }
 
 /** Los últimos 4 que dicen los textos ("credito 8263") con el formato de los que trae un archivo */
@@ -101,8 +115,20 @@ export async function analizarLote(archivos, textos = [], { hoy = fechaHoySantia
       res.cantidad = analisis.movimientos.length;
 
       // La cuenta: por los dígitos del archivo y los del texto, y si no por el banco
-      const deteccion = detectarCuenta({ banco: analisis.banco, ultimos4: [...deTexto, ...(analisis.ultimos4 ?? [])] }, cuentas);
-      const cuenta = deteccion?.cuenta ?? null;
+      const digitos = [...deTexto, ...(analisis.ultimos4 ?? [])];
+      const deteccion = detectarCuenta({ banco: analisis.banco, ultimos4: digitos }, cuentas);
+      let cuenta = deteccion?.cuenta ?? null;
+      // Si existe una tarjeta (manual o automática, aunque esté desactivada) con esos mismos últimos 4, esa es: nunca se crea otra ni queda sin cuenta
+      if (!cuenta || deteccion?.por === 'banco') {
+        const porDigitos = await tarjetaPorDigitos(query, digitos.filter(u => u.tipo !== 'cuenta').map(u => u.digitos));
+        if (porDigitos) cuenta = porDigitos;
+      }
+      // Un estado de cuenta de tarjeta de crédito sin dígitos legibles: si el banco tiene una sola tarjeta de crédito, es esa
+      if (!cuenta && analisis.esEstadoTarjeta) {
+        const banco = String(analisis.banco ?? '').toLowerCase();
+        const creditos = cuentas.filter(c => c.tipo === 'tarjeta_credito' && (!banco || String(c.banco ?? '').toLowerCase() === banco));
+        if (creditos.length === 1) cuenta = creditos[0];
+      }
 
       // Duplicados contra lo que ya está guardado en el rango de fechas
       const fechas = analisis.movimientos.map(m => String(m.fecha).slice(0, 10)).sort();
@@ -118,8 +144,14 @@ export async function analizarLote(archivos, textos = [], { hoy = fechaHoySantia
 
       for (let n = 0; n < analisis.movimientos.length; n++) {
         const m = analisis.movimientos[n];
-        const numero = m.cuota ?? extraerNumeroCuota(m.descripcion);
-        const compra = numero ? (calzarConCartola(m.descripcion, compras)[0] ?? null) : null;
+        const numero = cuotaDe(m) ?? extraerNumeroCuota(m.descripcion);
+        // La misma compra en cuotas de otros meses: misma glosa (sin el número de cuota), mismo total y mismo valor, en esa tarjeta
+        const glosa = glosaNormalizada(m.descripcion);
+        const compra = numero
+          ? (compras.find(c => cuenta && Number(c.cuenta_id) === Number(cuenta.id) && glosaNormalizada(c.alias_cartola || c.alias) === glosa
+              && Number(c.total_cuotas) === numero.total && mismoValorCuota(c.monto_cuota, m.monto))
+            ?? calzarConCartola(m.descripcion, compras)[0] ?? null)
+          : null;
         const categoria = m.tipo === 'cargo' ? await categoriaPorReglas(m.descripcion) : null;
 
         let motivo = { codigo: null, texto: null };

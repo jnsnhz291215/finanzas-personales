@@ -407,10 +407,13 @@ export async function obtenerPlan(hoy = fechaHoySantiago()) {
 
   const { cuentaPrincipal } = await import('./cuentasTarjetas.js');
   const principal = await cuentaPrincipal();
+  // La principal y sus tarjetas de débito vinculadas cuentan como una sola cuenta (la de crédito no)
+  const { idsDeLaPrincipal } = await import('./cuentasTarjetas.js');
+  const ids = await idsDeLaPrincipal(principal);
   const [ingresos] = await query(
     `SELECT COALESCE(SUM(monto), 0) AS total FROM movimientos
-     WHERE tipo = 'abono' AND ${sqlContable()} AND fecha BETWEEN ? AND ? ${principal ? 'AND cuenta_id = ?' : ''}`,
-    principal ? [inicio, fin, principal.id] : [inicio, fin]
+     WHERE tipo = 'abono' AND ${sqlContable()} AND fecha BETWEEN ? AND ? ${principal ? `AND cuenta_id IN (${ids.map(() => '?').join(', ')})` : ''}`,
+    principal ? [inicio, fin, ...ids] : [inicio, fin]
   );
   const cuotas = await comprasParaPlan(inicio, fin);
   const [gastos] = await query(

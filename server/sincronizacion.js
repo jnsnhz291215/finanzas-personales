@@ -17,6 +17,10 @@ import { detectarTraspasos } from './traspasos.js';
 import { describirError } from './telegram/errores.js';
 import { rutaRaiz, dentroDe } from './storage.js';
 import { crearRespaldo } from './reset.js';
+import { ejecutarCorrecciones, lineasDeCorrecciones } from './correccionesDatos.js';
+
+/** Las tablas donde Sincronizar busca a quién pertenece cada archivo del storage */
+export const TABLAS_BUSCADAS = 'archivos_importados (cartolas), cargas (archivos subidos por Carga), capturas_ahorro, respaldos_ingreso, saldos_ahorro y movimientos (importado_de y archivo_respaldo)';
 
 const CALIDAD = { cartola: 5, respaldo: 4, manual: 3, captura: 2, texto: 1 };
 
@@ -368,6 +372,8 @@ function resumir(problemas, modo) {
   const abiertas = problemas.filter((p) => p.estado !== 'aplicado').length;
   const partes = [];
   if (duplicados) partes.push(`${duplicados} duplicado${duplicados === 1 ? '' : 's'} ligado${duplicados === 1 ? '' : 's'}`);
+  const correcciones = aplicados.filter((p) => p.tipo === 'correccion').length;
+  if (correcciones) partes.push(`${correcciones} corrección${correcciones === 1 ? '' : 'es'} de cartolas`);
   if (traspasos) partes.push(`${traspasos} traspaso${traspasos === 1 ? '' : 's'} calzado${traspasos === 1 ? '' : 's'}`);
   const pagosCartola = aplicados.filter((p) => p.tipo === 'pago_cartola').length;
   if (pagosCartola) partes.push(`${pagosCartola} pago${pagosCartola === 1 ? '' : 's'} de cartola ligado${pagosCartola === 1 ? '' : 's'}`);
@@ -417,6 +423,7 @@ export async function ejecutar(id, opciones) {
     }
 
     await leerArchivos({ id, problemas, movimientos, nombreCuenta, desde, hasta, modo, cambios });
+    await correccionesDeCartolas({ problemas, modo, cambios });
     await duplicadosCruzados({ problemas, movimientos, nombreCuenta, desde, hasta, modo, cambios });
     await traspasosDelRango({ id, problemas, movimientos, nombreCuenta, desde, hasta, modo, cambios });
     await pagosDeCartola({ id, problemas, nombreCuenta, desde, hasta, modo, cambios, hoy: fechaHoySantiago() });
@@ -1154,7 +1161,8 @@ async function anexarCambio(sincronizacionId, cambio) {
 
 async function cuotasYAbonos({ problemas, nombreCuenta, desde, hasta, modo, cambios }) {
   const query = await consulta();
-  const [compras] = await query('SELECT id, alias, acreedor, total_cuotas, cuotas_pagadas, terminada FROM compras_cuotas');
+  // Las compras que salen de una cartola (tienen tarjeta) llevan el contador que dicen las cartolas: no se recalcula con los pagos ligados
+  const [compras] = await query('SELECT id, alias, acreedor, total_cuotas, cuotas_pagadas, terminada FROM compras_cuotas WHERE cuenta_id IS NULL');
   const [pagos] = await query(`SELECT compra_cuota_id, COUNT(*) AS n FROM movimientos WHERE compra_cuota_id IS NOT NULL AND duplicado_de IS NULL GROUP BY compra_cuota_id`);
   const porCompra = new Map(pagos.map((p) => [Number(p.compra_cuota_id), Number(p.n)]));
   for (const c of compras) {
@@ -1307,6 +1315,44 @@ async function integridad({ problemas, movimientos, nombreCuenta, desde, hasta }
   }
 }
 
+/**
+ * Las correcciones de datos de cartolas (ver correccionesDatos.js): la tarjeta correcta de cada cartola, los abonos de tarjeta de crédito que eran ingreso
+ * (pago_tarjeta) y las compras en cuotas como pagos por partes. En modo revisar solo cuentan; en aplicar cambian y quedan en `cambios` para deshacer.
+ */
+async function correccionesDeCartolas({ problemas, modo, cambios }) {
+  const aplicar = modo === 'aplicar';
+  const r = await ejecutarCorrecciones({ aplicar });
+  const estado = aplicar ? 'aplicado' : 'pendiente';
+  const hay = r.tarjeta.archivos > 0 || r.pagos.encontrados > 0 || (aplicar ? r.cuotas.creadas + r.cuotas.actualizadas + r.cuotas.ligados : r.cuotas.movimientos) > 0;
+  if (!hay) return;
+  const [, lineaPagos, lineaCuotas] = lineasDeCorrecciones(r);
+  if (r.tarjeta.archivos > 0) {
+    problemas.push(problemaBase({
+      tipo: 'correccion', origen: 'cartola', mensaje: `${r.tarjeta.archivos} cartola(s) estaban en otra cuenta; ${r.tarjeta.movimientos} movimientos pasan a la tarjeta con esos últimos 4`,
+      que_no_cuadra: 'Una cartola quedó en una cuenta distinta de la tarjeta con sus mismos últimos 4 dígitos', por_que: 'Existe una tarjeta (manual o automática) con esos dígitos',
+      accion_sugerida: 'Pasar sus movimientos a esa tarjeta', estado
+    }));
+  }
+  if (r.pagos.encontrados > 0) {
+    problemas.push(problemaBase({
+      tipo: 'correccion', origen: 'cartola', mensaje: lineaPagos, que_no_cuadra: 'Abonos de una tarjeta de crédito contados como ingreso',
+      por_que: 'En una cartola de tarjeta de crédito los abonos y pagos son pagos a la tarjeta, no ingresos', accion_sugerida: 'Reclasificarlos como pago_tarjeta', estado
+    }));
+  }
+  if ((aplicar ? r.cuotas.creadas + r.cuotas.actualizadas + r.cuotas.ligados : r.cuotas.movimientos) > 0) {
+    problemas.push(problemaBase({
+      tipo: 'correccion', origen: 'cartola', mensaje: lineaCuotas, que_no_cuadra: 'Compras en cuotas de una tarjeta que no son un pago por partes',
+      por_que: 'La glosa trae la cuota (01/06, CUOTA 3 DE 12...); la misma compra en varias cartolas es un solo pago por partes', accion_sugerida: 'Crear o actualizar el pago por partes', estado
+    }));
+  }
+  if (!aplicar) return;
+  for (const d of r.tarjeta.detalle) cambios.push({ tipo: 'correccion_tarjeta', ruta: d.ruta, archivo_id: d.archivo_id, de: d.de, a: d.a });
+  if (r.pagos.ids.length > 0) cambios.push({ tipo: 'correccion_pagos', ids: r.pagos.ids });
+  if (r.cuotas.creadasIds.length > 0 || r.cuotas.movimientosLigados.length > 0) {
+    cambios.push({ tipo: 'correccion_cuotas', compras: r.cuotas.creadasIds, movimientos: r.cuotas.movimientosLigados });
+  }
+}
+
 async function archivosSueltos(problemas) {
   const query = await consulta();
   const referenciados = new Set();
@@ -1322,6 +1368,8 @@ async function archivosSueltos(problemas) {
   const [c] = await query('SELECT archivo FROM respaldos_ingreso');
   const [d] = await query('SELECT archivo FROM saldos_ahorro WHERE archivo IS NOT NULL');
   const [e] = await query(`SELECT importado_de, archivo_respaldo FROM movimientos WHERE importado_de IS NOT NULL OR (archivo_respaldo IS NOT NULL AND archivo_respaldo <> '')`);
+  // Los archivos que se subieron por Carga viven en cargas.archivos (JSON con la ruta de cada uno)
+  const [g] = await query('SELECT archivos FROM cargas WHERE archivos IS NOT NULL');
   for (const f of a) registrar(f.ruta_archivo);
   for (const f of b) registrar(f.archivo);
   for (const f of c) registrar(f.archivo);
@@ -1329,6 +1377,13 @@ async function archivosSueltos(problemas) {
   for (const f of e) {
     registrar(f.importado_de);
     registrar(f.archivo_respaldo);
+  }
+  for (const f of g) {
+    try {
+      for (const a of JSON.parse(f.archivos) ?? []) registrar(a?.ruta);
+    } catch {
+      // un JSON dañado no impide revisar el resto
+    }
   }
   for (const ruta of referenciados) {
     const leido = await leerBuffer(ruta);
@@ -1349,14 +1404,14 @@ async function archivosSueltos(problemas) {
       problemas.push(problemaBase({
         tipo: 'archivo', archivo: rel, origen: rel.includes('finanzas/ahorros') ? 'captura' : 'cartola',
         mensaje: `Archivo sin registro: ${rel}`, que_no_cuadra: 'El archivo está en el storage y ninguna tabla lo cita',
-        por_que: 'No aparece en cartolas, capturas, respaldos ni saldos', accion_sugerida: 'Revisar si sobra o si falta el registro'
+        por_que: `Busqué en ${TABLAS_BUSCADAS}: no aparece en ninguna`, accion_sugerida: 'Revisar si sobra o si falta el registro'
       }));
     }
   }
   if (sueltos > 30) {
     problemas.push(problemaBase({
       tipo: 'archivo', mensaje: `Hay ${sueltos} archivos sin registro. Mostré los primeros 30.`,
-      que_no_cuadra: 'Archivos sin registro', por_que: 'Están en el storage y no en las tablas', accion_sugerida: 'Revisar el storage'
+      que_no_cuadra: 'Archivos sin registro', por_que: `Están en el storage y no en ${TABLAS_BUSCADAS}`, accion_sugerida: 'Revisar el storage'
     }));
   }
 }
@@ -1434,7 +1489,15 @@ export async function deshacerSincronizacion(id) {
       );
     } else if (c.tipo === 'ahorro_nuevo') await query(`DELETE FROM movimientos_ahorro WHERE id = ? AND nota = 'traspaso'`, [c.ahorro_id]);
     else if (c.tipo === 'espera') await query(`UPDATE movimientos_en_espera SET estado = 'descartado', motivo = 'Sincronización deshecha' WHERE id = ? AND estado = 'pendiente'`, [c.espera_id]);
-    else if (c.tipo === 'pago_tarjeta') {
+    else if (c.tipo === 'correccion_pagos') {
+      await query(`UPDATE movimientos SET tipo_movimiento = 'ingreso' WHERE tipo_movimiento = 'pago_tarjeta' AND id IN (${c.ids.map(() => '?').join(', ')})`, c.ids);
+    } else if (c.tipo === 'correccion_tarjeta') {
+      await query('UPDATE movimientos SET cuenta_id = ? WHERE importado_de = ? AND cuenta_id = ?', [c.de, c.ruta, c.a]);
+      await query('UPDATE archivos_importados SET cuenta_id = ? WHERE id = ?', [c.de, c.archivo_id]);
+    } else if (c.tipo === 'correccion_cuotas') {
+      if (c.movimientos?.length) await query(`UPDATE movimientos SET compra_cuota_id = NULL, numero_cuota = NULL WHERE id IN (${c.movimientos.map(() => '?').join(', ')})`, c.movimientos);
+      if (c.compras?.length) await query(`DELETE FROM compras_cuotas WHERE id IN (${c.compras.map(() => '?').join(', ')})`, c.compras);
+    } else if (c.tipo === 'pago_tarjeta') {
       await query('UPDATE movimientos SET tipo_movimiento = ?, cuenta_destino_id = ? WHERE id = ?', [c.antes.tipo_movimiento, c.antes.cuenta_destino_id, c.movimiento_id]);
     } else if (c.tipo === 'rechazo_pago') {
       await query(`DELETE FROM calces_rechazados WHERE salida_id = ? AND entrada_id = ? AND motivo = 'pago_cartola'`, [c.salida_id, c.entrada_id]);

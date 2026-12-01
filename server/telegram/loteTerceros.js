@@ -459,6 +459,8 @@ export function crearLoteTerceros(ctx) {
         hash: item.hash,
         cuentaId: cuenta.id,
         movimientos,
+        // Las cuotas de la tarjeta de otra persona las ofrece este flujo (ofrecerCuotasNuevas): no se crean solas
+        cuotas: false,
         // Lo que no se marcó como mío no se guarda: queda contado para /estadocuenta
         resumen: {
           movimientosLeidos: item.movimientos,
