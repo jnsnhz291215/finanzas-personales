@@ -1,0 +1,124 @@
+import 'api_client.dart';
+import 'modelos.dart';
+
+/// Filtros de la lista de movimientos.
+class FiltrosMovimientos {
+  const FiltrosMovimientos({this.desde, this.hasta, this.categoriaId});
+
+  final DateTime? desde;
+  final DateTime? hasta;
+  final int? categoriaId;
+
+  bool get vacios => desde == null && hasta == null && categoriaId == null;
+
+  FiltrosMovimientos copiar({DateTime? desde, DateTime? hasta, int? categoriaId, bool sinFechas = false, bool sinCategoria = false}) =>
+      FiltrosMovimientos(
+        desde: sinFechas ? null : (desde ?? this.desde),
+        hasta: sinFechas ? null : (hasta ?? this.hasta),
+        categoriaId: sinCategoria ? null : (categoriaId ?? this.categoriaId),
+      );
+
+  @override
+  bool operator ==(Object other) => other is FiltrosMovimientos && other.desde == desde && other.hasta == hasta && other.categoriaId == categoriaId;
+
+  @override
+  int get hashCode => Object.hash(desde, hasta, categoriaId);
+}
+
+String fechaApi(DateTime f) => '${f.year.toString().padLeft(4, '0')}-${f.month.toString().padLeft(2, '0')}-${f.day.toString().padLeft(2, '0')}';
+
+/// Todas las llamadas a la API, una función por endpoint de docs/API.md.
+class Repositorio {
+  Repositorio(this._api);
+
+  final ApiClient _api;
+
+  // Login sin contraseña
+  Future<void> solicitarCodigo() async {
+    await _api.post('/auth/solicitar-codigo', conAuth: false);
+  }
+
+  Future<Tokens> verificar(String codigo, {String? dispositivo}) async {
+    final j = await _api.post('/auth/verificar', cuerpo: {'codigo': codigo, 'dispositivo': ?dispositivo}, conAuth: false);
+    return Tokens.fromJson(j);
+  }
+
+  /// Cierra la sesión en el servidor (si falla, igual se cierra la local).
+  Future<void> salir() async {
+    await _api.post('/auth/salir');
+  }
+
+  // Lectura
+  Future<Resumen> resumen(String mes) async => Resumen.fromJson(await _api.get('/resumen', consulta: {'mes': mes}));
+
+  Future<PaginaMovimientos> movimientos({required int pagina, FiltrosMovimientos filtros = const FiltrosMovimientos(), int porPagina = 25}) async {
+    final j = await _api.get('/movimientos', consulta: {
+      'pagina': pagina,
+      'por_pagina': porPagina,
+      if (filtros.desde != null) 'desde': fechaApi(filtros.desde!),
+      if (filtros.hasta != null) 'hasta': fechaApi(filtros.hasta!),
+      if (filtros.categoriaId != null) 'categoria_id': filtros.categoriaId,
+    });
+    return PaginaMovimientos.fromJson(j);
+  }
+
+  Future<List<Categoria>> categorias() async {
+    final j = await _api.get('/categorias');
+    final lista = j['categorias'];
+    return lista is List ? lista.whereType<Map>().map((e) => Categoria.fromJson(Map<String, dynamic>.from(e))).toList() : <Categoria>[];
+  }
+
+  Future<Cuotas> cuotas() async => Cuotas.fromJson(await _api.get('/cuotas'));
+
+  Future<Deudas> deudas() async => Deudas.fromJson(await _api.get('/deudas'));
+
+  Future<List<Abono>> abonos(int deudaId) async {
+    final j = await _api.get('/deudas/$deudaId/abonos');
+    final lista = j['abonos'];
+    return lista is List ? lista.whereType<Map>().map((e) => Abono.fromJson(Map<String, dynamic>.from(e))).toList() : <Abono>[];
+  }
+
+  // Escritura
+  Future<Movimiento> crearMovimiento({
+    required int cuentaId,
+    required num monto,
+    required String tipo,
+    required String descripcion,
+    required DateTime fecha,
+    int? categoriaId,
+  }) async {
+    final j = await _api.post('/movimientos', cuerpo: {
+      'cuenta_id': cuentaId,
+      'monto': monto,
+      'tipo': tipo,
+      'descripcion': descripcion,
+      'fecha': fechaApi(fecha),
+      'categoria_id': ?categoriaId,
+    });
+    return Movimiento.fromJson(Map<String, dynamic>.from(j['movimiento'] as Map));
+  }
+
+  Future<void> eliminarMovimiento(int id) async {
+    await _api.delete('/movimientos/$id');
+  }
+
+  Future<void> registrarAbono(int deudaId, {required num monto, DateTime? fecha, int? movimientoId}) async {
+    await _api.post('/deudas/$deudaId/abonos', cuerpo: {
+      'monto': monto,
+      if (fecha != null) 'fecha': fechaApi(fecha),
+      'movimiento_id': ?movimientoId,
+    });
+  }
+
+  /// La API no tiene un endpoint de cuentas: las cuentas que se pueden elegir al crear un movimiento son las que ya aparecen en los movimientos
+  /// recientes (hasta 100). Ver app/README.md (dudas).
+  Future<List<Cuenta>> cuentasConocidas() async {
+    final pagina = await movimientos(pagina: 1, porPagina: 100);
+    final vistas = <int, Cuenta>{};
+    for (final m in pagina.movimientos) {
+      final c = m.cuenta;
+      if (c != null) vistas[c.id] = c;
+    }
+    return vistas.values.toList()..sort((a, b) => a.nombre.compareTo(b.nombre));
+  }
+}

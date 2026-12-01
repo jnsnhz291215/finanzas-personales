@@ -16,3 +16,20 @@ finanzas.db-wal
 cookies.txt
 seed-data.mjs
 tomar-capturas.mjs
+
+# Flutter (app/): artefactos de compilación y archivos locales de cada equipo
+app/build/
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/.packages
+app/.idea/
+app/*.iml
+app/android/local.properties
+app/android/.gradle/
+app/android/app/debug/
+app/android/app/profile/
+app/android/app/release/
+app/macos/Flutter/ephemeral/
+app/macos/Pods/
+app/windows/flutter/ephemeral/

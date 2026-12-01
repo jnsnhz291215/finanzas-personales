@@ -1,0 +1,81 @@
+# Finanzas (app Flutter)
+
+App de Finanzas para web (PWA instalable), y lista para compilar a Android, macOS y Windows sin cambiar código. Consume la API REST `/api/v1` del servidor
+(ver [`../docs/API.md`](../docs/API.md)); el bot de Telegram sigue siendo el canal principal y no cambia.
+
+- Material 3, claro u oscuro según el sistema. Navegación abajo en celular y *navigation rail* a la izquierda en pantallas anchas (≥ 720 px).
+- Estado con Riverpod, navegación con go_router, cliente HTTP con Dio, tokens en `flutter_secure_storage`, montos en CLP (`intl`, `es_CL`) e iconos de
+  Font Awesome.
+- Pantallas: login (código por Telegram), resumen del mes, movimientos (scroll infinito, filtros, alta y borrado), cuotas (con nombre mostrado y grupos),
+  deudas (te deben / debes, con abonos) y ajustes (cerrar sesión y versión).
+
+## Requisitos
+
+- Flutter estable reciente (se creó con 3.50) y, para cada plataforma, su toolchain (`flutter doctor`).
+- La API encendida en el servidor: `API_HABILITADA=true`, `APP_JWT_SECRET`, `API_HOST` alcanzable, etc. (ver `../docs/API.md`).
+- Estar en la **red local o en Tailscale**: la API rechaza cualquier otra conexión.
+
+## Configuración: `API_BASE`
+
+La dirección de la API se pasa al correr o compilar con `--dart-define=API_BASE=...` (la URL del servidor, **sin** `/api/v1`). No hay valor por defecto: si falta,
+la app muestra una pantalla que dice que no está configurada.
+
+```bash
+--dart-define=API_BASE=http://192.168.0.10:3010
+```
+
+## Desarrollo
+
+```bash
+cd app
+flutter pub get
+flutter run -d chrome --dart-define=API_BASE=http://192.168.0.10:3010
+```
+
+Para entrar: **Enviar código a Telegram**, escribe los 6 dígitos que te llegan al bot (se envían solos al completarlos). Las sesiones abiertas se ven y se
+cierran desde Telegram con `/sesiones`.
+
+Si la app corre en el navegador desde `http://localhost`, agrega ese origen a `APP_ORIGENES` en el servidor (por ejemplo `http://localhost:8080`; con
+`flutter run -d chrome` puedes fijar el puerto con `--web-port=8080`). Un navegador **no** deja que una página `https://` llame a una API `http://` (contenido
+mixto): para producción web, sirve la app por `http://` en la red local/Tailscale o pon la API detrás de https.
+
+## Compilar
+
+```bash
+# Web (PWA) para producción
+flutter build web --release --dart-define=API_BASE=http://192.168.0.10:3010
+# Queda en app/build/web: se sirve con cualquier servidor estático (por ejemplo: python3 -m http.server 8080 -d build/web)
+
+# Las otras plataformas (el mismo código)
+flutter build apk --release --dart-define=API_BASE=http://192.168.0.10:3010
+flutter build macos --release --dart-define=API_BASE=http://192.168.0.10:3010
+flutter build windows --release --dart-define=API_BASE=http://192.168.0.10:3010
+```
+
+La PWA usa el service worker por defecto de Flutter y su manifest (`web/manifest.json`, nombre «Finanzas»); los iconos de `web/icons/` son placeholders simples
+(una «F» blanca sobre verde) y se pueden cambiar por unos definitivos. En el navegador, «Instalar app» la deja como aplicación.
+
+Notas de plataforma (ya configuradas): Android declara el permiso de Internet y permite HTTP sin TLS (la API se usa por red local o Tailscale); macOS tiene el
+permiso de red de salida y permite HTTP sin TLS.
+
+## Estructura
+
+```
+lib/
+  main.dart, router.dart, tema.dart, config.dart, formato.dart
+  api/       cliente HTTP (interceptor con refresco de token), errores { paso, causa }, modelos y repositorio
+  estado/    proveedores de Riverpod (sesión, mes, movimientos con paginación, cuotas, deudas)
+  pantallas/ login, resumen, movimientos (+ formulario), cuotas, deudas, ajustes y «no configurada»
+  ui/        shell responsive y widgets comunes
+```
+
+## Dudas y límites actuales de la API
+
+Lo que a la app le falta del backend (no se implementó aquí):
+
+- **No hay `GET /cuentas`.** El formulario de movimientos arma la lista de cuentas con las que ya aparecen en los últimos 100 movimientos; si no hay ninguna, pide el ID
+  de la cuenta a mano.
+- **No se puede deshacer una eliminación desde la API** (el historial existe, pero el deshacer solo se hace desde Telegram); por eso la app avisa antes de borrar.
+- **No hay endpoints para crear deudas, renombrar o agrupar cuotas ni cerrar deudas**: esas acciones siguen siendo de Telegram.
+- **`POST /deudas/:id/abonos` no crea la transferencia**: la app pide el ID de un movimiento ya registrado para ligarlo (opcional).
+- **La API no lista cuentas ni movimientos de cuotas**, así que no se puede mostrar el detalle de pagos de cada compra.

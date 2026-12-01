@@ -1,0 +1,161 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:font_awesome_flutter/font_awesome_flutter.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../api/modelos.dart';
+import '../estado/proveedores.dart';
+import '../formato.dart';
+import '../tema.dart';
+import '../ui/widgets.dart';
+
+class PantallaResumen extends ConsumerWidget {
+  const PantallaResumen({super.key});
+
+  Future<void> _elegirMes(BuildContext context, WidgetRef ref) async {
+    final hoy = DateTime.now();
+    final meses = [for (var i = 0; i < 36; i++) DateTime(hoy.year, hoy.month - i)];
+    final elegido = await showDialog<DateTime>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Elegir mes'),
+        children: [
+          SizedBox(
+            width: 320,
+            height: 360,
+            child: ListView(children: [for (final m in meses) ListTile(title: Text(nombreMes(m)), onTap: () => Navigator.pop(ctx, m))]),
+          ),
+        ],
+      ),
+    );
+    if (elegido != null) ref.read(mesProvider.notifier).elegir(elegido);
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final mes = ref.watch(mesProvider);
+    final hoy = DateTime.now();
+    final esActual = mes.year == hoy.year && mes.month == hoy.month;
+    final resumen = ref.watch(resumenProvider);
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Resumen')),
+      body: ContenidoCentrado(
+        child: Column(children: [
+          // Selector de mes
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              IconButton(tooltip: 'Mes anterior', onPressed: ref.read(mesProvider.notifier).anterior, icon: const FaIcon(FontAwesomeIcons.chevronLeft, size: 16)),
+              TextButton.icon(
+                onPressed: () => _elegirMes(context, ref),
+                icon: const FaIcon(FontAwesomeIcons.calendarDays, size: 16),
+                label: Text(nombreMes(mes), style: Theme.of(context).textTheme.titleMedium),
+              ),
+              IconButton(
+                tooltip: 'Mes siguiente',
+                onPressed: esActual ? null : ref.read(mesProvider.notifier).siguiente,
+                icon: const FaIcon(FontAwesomeIcons.chevronRight, size: 16),
+              ),
+            ]),
+          ),
+          Expanded(
+            child: resumen.when(
+              loading: () => const CargandoVista(),
+              error: (e, _) => ErrorVista(error: e, onReintentar: () => ref.invalidate(resumenProvider)),
+              data: (r) => RefreshIndicator(
+                onRefresh: () async => ref.refresh(resumenProvider.future),
+                child: _ContenidoResumen(resumen: r),
+              ),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+class _ContenidoResumen extends StatelessWidget {
+  const _ContenidoResumen({required this.resumen});
+
+  final Resumen resumen;
+
+  @override
+  Widget build(BuildContext context) {
+    final tema = Theme.of(context);
+    final totalGastos = resumen.gastosPorCategoria.fold<num>(0, (s, c) => s + c.total);
+    final plan = resumen.plan;
+    return ListView(padding: const EdgeInsets.fromLTRB(16, 0, 16, 24), children: [
+      LayoutBuilder(builder: (context, c) {
+        final ancho = c.maxWidth >= 640 ? (c.maxWidth - 24) / 3 : c.maxWidth;
+        Widget caja(Widget w) => SizedBox(width: ancho, child: w);
+        return Wrap(spacing: 12, runSpacing: 12, children: [
+          caja(DatoGrande(etiqueta: 'Ingresos', valor: clp(resumen.ingresos), color: colorIngreso(context), icono: FontAwesomeIcons.arrowDown)),
+          caja(DatoGrande(etiqueta: 'Gastos', valor: clp(resumen.gastos), color: colorGasto(context), icono: FontAwesomeIcons.arrowUp)),
+          caja(DatoGrande(
+            etiqueta: 'Saldo',
+            valor: clp(resumen.saldo),
+            color: resumen.saldo >= 0 ? colorIngreso(context) : colorGasto(context),
+            icono: FontAwesomeIcons.scaleBalanced,
+          )),
+        ]);
+      }),
+      if (plan != null && plan['disponible'] != null) ...[
+        const TituloSeccion('Plan de ahorro'),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('Disponible para gastar: ${clp(plan['disponible'] as num)}', style: tema.textTheme.titleMedium),
+              if (plan['disponiblePorDia'] != null) Text('Por día: ${clp(plan['disponiblePorDia'] as num)}'),
+              if (plan['alertas'] is List)
+                for (final a in (plan['alertas'] as List)) Padding(padding: const EdgeInsets.only(top: 6), child: Text('$a', style: TextStyle(color: tema.colorScheme.error))),
+            ]),
+          ),
+        ),
+      ],
+      const TituloSeccion('Gastos por categoría'),
+      if (resumen.gastosPorCategoria.isEmpty)
+        const VacioVista(icono: FontAwesomeIcons.chartPie, texto: 'Sin gastos en este mes.')
+      else
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(children: [
+              for (final c in resumen.gastosPorCategoria)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Row(children: [Expanded(child: Text(c.categoria)), Text(clp(c.total), style: const TextStyle(fontWeight: FontWeight.w600))]),
+                    const SizedBox(height: 4),
+                    LinearProgressIndicator(value: totalGastos <= 0 ? 0 : (c.total / totalGastos).clamp(0, 1).toDouble(), minHeight: 6, borderRadius: BorderRadius.circular(3)),
+                  ]),
+                ),
+            ]),
+          ),
+        ),
+      if (resumen.tarjetas.isNotEmpty) ...[
+        const TituloSeccion('Tarjetas de crédito'),
+        for (final t in resumen.tarjetas)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  const FaIcon(FontAwesomeIcons.solidCreditCard, size: 16),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(t.ultimos4 == null ? t.nombre : '${t.nombre} ····${t.ultimos4}', style: tema.textTheme.titleSmall)),
+                ]),
+                const SizedBox(height: 8),
+                Text('Usado este mes: ${clp(t.usado)}'),
+                if (t.cupo != null) ...[
+                  Text('Cupo: ${clp(t.cupo!)} · disponible ${clp(t.disponible ?? 0)}'),
+                  const SizedBox(height: 6),
+                  LinearProgressIndicator(value: ((t.porcentaje ?? 0) / 100).clamp(0, 1).toDouble(), minHeight: 6, borderRadius: BorderRadius.circular(3)),
+                ],
+              ]),
+            ),
+          ),
+      ],
+    ]);
+  }
+}

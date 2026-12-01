@@ -1,0 +1,367 @@
+// Modelos de las respuestas de la API (ver docs/API.md). Todo se lee de forma tolerante: un campo que falte no rompe la pantalla.
+
+num _num(Object? v) => v is num ? v : (num.tryParse('$v') ?? 0);
+int _int(Object? v) => _num(v).toInt();
+String? _txt(Object? v) => v == null ? null : '$v';
+List<Map<String, dynamic>> _lista(Object? v) =>
+    v is List ? v.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList() : <Map<String, dynamic>>[];
+
+class Cuenta {
+  const Cuenta({required this.id, required this.nombre, this.tipo, this.banco, this.titular, this.ultimos4});
+
+  final int id;
+  final String nombre;
+  final String? tipo;
+  final String? banco;
+  final String? titular;
+
+  /// Una tarjeta se muestra solo con sus últimos 4 dígitos.
+  final String? ultimos4;
+
+  factory Cuenta.fromJson(Map<String, dynamic> j) => Cuenta(
+        id: _int(j['id']),
+        nombre: _txt(j['nombre']) ?? 'Cuenta',
+        tipo: _txt(j['tipo']),
+        banco: _txt(j['banco']),
+        titular: _txt(j['titular']),
+        ultimos4: _txt(j['ultimos4']),
+      );
+
+  String get etiqueta => ultimos4 == null ? nombre : '$nombre ····$ultimos4';
+}
+
+class Categoria {
+  const Categoria({required this.id, required this.nombre});
+
+  final int id;
+  final String nombre;
+
+  factory Categoria.fromJson(Map<String, dynamic> j) => Categoria(id: _int(j['id']), nombre: _txt(j['nombre']) ?? '');
+}
+
+class GastoCategoria {
+  const GastoCategoria({required this.categoria, required this.total});
+
+  final String categoria;
+  final num total;
+
+  factory GastoCategoria.fromJson(Map<String, dynamic> j) => GastoCategoria(categoria: _txt(j['categoria']) ?? 'Sin categoría', total: _num(j['total']));
+}
+
+class Tarjeta {
+  const Tarjeta({required this.nombre, this.ultimos4, required this.usado, this.cupo, this.disponible, this.porcentaje});
+
+  final String nombre;
+  final String? ultimos4;
+  final num usado;
+  final num? cupo;
+  final num? disponible;
+  final int? porcentaje;
+
+  factory Tarjeta.fromJson(Map<String, dynamic> j) => Tarjeta(
+        nombre: _txt(j['nombre']) ?? 'Tarjeta',
+        ultimos4: _txt(j['ultimos4']),
+        usado: _num(j['usado']),
+        cupo: j['cupo'] == null ? null : _num(j['cupo']),
+        disponible: j['disponible'] == null ? null : _num(j['disponible']),
+        porcentaje: j['porcentaje'] == null ? null : _int(j['porcentaje']),
+      );
+}
+
+class Resumen {
+  const Resumen({
+    required this.mes,
+    required this.ingresos,
+    required this.gastos,
+    required this.saldo,
+    required this.gastosPorCategoria,
+    required this.tarjetas,
+    this.plan,
+  });
+
+  final String mes;
+  final num ingresos;
+  final num gastos;
+  final num saldo;
+  final List<GastoCategoria> gastosPorCategoria;
+  final List<Tarjeta> tarjetas;
+
+  /// El resumen del plan de ahorro del mes tal como lo entrega la API (null si no está configurado).
+  final Map<String, dynamic>? plan;
+
+  factory Resumen.fromJson(Map<String, dynamic> j) => Resumen(
+        mes: _txt(j['mes']) ?? '',
+        ingresos: _num(j['ingresos']),
+        gastos: _num(j['gastos']),
+        saldo: _num(j['saldo']),
+        gastosPorCategoria: _lista(j['gastos_por_categoria']).map(GastoCategoria.fromJson).toList(),
+        tarjetas: _lista(j['tarjetas']).map(Tarjeta.fromJson).toList(),
+        plan: j['plan'] is Map ? Map<String, dynamic>.from(j['plan'] as Map) : null,
+      );
+}
+
+class Movimiento {
+  const Movimiento({
+    required this.id,
+    required this.fecha,
+    required this.descripcion,
+    required this.monto,
+    required this.tipo,
+    required this.tipoMovimiento,
+    this.categoria,
+    this.cuenta,
+    this.cuentaDestino,
+    this.tieneComprobante = false,
+    this.esPrestamo = false,
+  });
+
+  final int id;
+  final String fecha; // AAAA-MM-DD
+  final String descripcion;
+  final num monto;
+  final String tipo; // cargo | abono
+  final String tipoMovimiento;
+  final Categoria? categoria;
+  final Cuenta? cuenta;
+  final Cuenta? cuentaDestino;
+  final bool tieneComprobante;
+  final bool esPrestamo;
+
+  bool get esCargo => tipo == 'cargo';
+
+  factory Movimiento.fromJson(Map<String, dynamic> j) => Movimiento(
+        id: _int(j['id']),
+        fecha: _txt(j['fecha']) ?? '',
+        descripcion: _txt(j['descripcion']) ?? '',
+        monto: _num(j['monto']),
+        tipo: _txt(j['tipo']) ?? 'cargo',
+        tipoMovimiento: _txt(j['tipo_movimiento']) ?? 'compra',
+        categoria: j['categoria'] is Map ? Categoria.fromJson(Map<String, dynamic>.from(j['categoria'] as Map)) : null,
+        cuenta: j['cuenta'] is Map ? Cuenta.fromJson(Map<String, dynamic>.from(j['cuenta'] as Map)) : null,
+        cuentaDestino: j['cuenta_destino'] is Map ? Cuenta.fromJson(Map<String, dynamic>.from(j['cuenta_destino'] as Map)) : null,
+        tieneComprobante: j['tiene_comprobante'] == true,
+        esPrestamo: j['es_prestamo'] == true,
+      );
+}
+
+class PaginaMovimientos {
+  const PaginaMovimientos({required this.pagina, required this.paginas, required this.total, required this.movimientos});
+
+  final int pagina;
+  final int paginas;
+  final int total;
+  final List<Movimiento> movimientos;
+
+  bool get hayMas => pagina < paginas;
+
+  factory PaginaMovimientos.fromJson(Map<String, dynamic> j) => PaginaMovimientos(
+        pagina: _int(j['pagina']),
+        paginas: _int(j['paginas']),
+        total: _int(j['total']),
+        movimientos: _lista(j['movimientos']).map(Movimiento.fromJson).toList(),
+      );
+}
+
+class Compra {
+  const Compra({
+    required this.id,
+    required this.nombre,
+    required this.nombreReal,
+    required this.acreedor,
+    required this.montoCuota,
+    required this.totalCuotas,
+    required this.cuotasPagadas,
+    required this.pagado,
+    required this.seDebe,
+    required this.terminada,
+    this.grupoId,
+  });
+
+  final int id;
+
+  /// El nombre con que se muestra (nombre_mostrar o, si no hay, el real).
+  final String nombre;
+  final String nombreReal;
+  final String acreedor;
+  final num montoCuota;
+  final int totalCuotas;
+  final int cuotasPagadas;
+  final num pagado;
+  final num seDebe;
+  final bool terminada;
+  final int? grupoId;
+
+  bool get tieneOtroNombre => nombre.trim().toLowerCase() != nombreReal.trim().toLowerCase();
+  double get progreso => totalCuotas <= 0 ? 0 : (cuotasPagadas / totalCuotas).clamp(0, 1).toDouble();
+
+  factory Compra.fromJson(Map<String, dynamic> j) => Compra(
+        id: _int(j['id']),
+        nombre: _txt(j['nombre']) ?? '',
+        nombreReal: _txt(j['nombre_real']) ?? _txt(j['nombre']) ?? '',
+        acreedor: _txt(j['acreedor']) ?? '',
+        montoCuota: _num(j['monto_cuota']),
+        totalCuotas: _int(j['total_cuotas']),
+        cuotasPagadas: _int(j['cuotas_pagadas']),
+        pagado: _num(j['pagado']),
+        seDebe: _num(j['se_debe']),
+        terminada: j['terminada'] == true,
+        grupoId: j['grupo_id'] == null ? null : _int(j['grupo_id']),
+      );
+}
+
+class GrupoCuotas {
+  const GrupoCuotas({
+    required this.id,
+    required this.nombre,
+    required this.acreedor,
+    required this.cuotaMensual,
+    required this.pagado,
+    required this.seDebe,
+    required this.compras,
+  });
+
+  final int id;
+  final String nombre;
+  final String acreedor;
+  final num cuotaMensual;
+  final num pagado;
+  final num seDebe;
+  final List<int> compras;
+
+  factory GrupoCuotas.fromJson(Map<String, dynamic> j) => GrupoCuotas(
+        id: _int(j['id']),
+        nombre: _txt(j['nombre']) ?? '',
+        acreedor: _txt(j['acreedor']) ?? '',
+        cuotaMensual: _num(j['cuota_mensual']),
+        pagado: _num(j['pagado']),
+        seDebe: _num(j['se_debe']),
+        compras: j['compras'] is List ? (j['compras'] as List).map(_int).toList() : <int>[],
+      );
+}
+
+class TitularCuotas {
+  const TitularCuotas({required this.titular, required this.pagado, required this.seDebe});
+
+  final String titular;
+  final num pagado;
+  final num seDebe;
+
+  factory TitularCuotas.fromJson(Map<String, dynamic> j) => TitularCuotas(titular: _txt(j['titular']) ?? '', pagado: _num(j['pagado']), seDebe: _num(j['se_debe']));
+}
+
+class Cuotas {
+  const Cuotas({required this.compras, required this.grupos, required this.titulares, required this.totalPagado, required this.totalSeDebe});
+
+  final List<Compra> compras;
+  final List<GrupoCuotas> grupos;
+  final List<TitularCuotas> titulares;
+  final num totalPagado;
+  final num totalSeDebe;
+
+  factory Cuotas.fromJson(Map<String, dynamic> j) {
+    final total = j['total'] is Map ? Map<String, dynamic>.from(j['total'] as Map) : <String, dynamic>{};
+    return Cuotas(
+      compras: _lista(j['compras']).map(Compra.fromJson).toList(),
+      grupos: _lista(j['grupos']).map(GrupoCuotas.fromJson).toList(),
+      titulares: _lista(j['titulares']).map(TitularCuotas.fromJson).toList(),
+      totalPagado: _num(total['pagado']),
+      totalSeDebe: _num(total['se_debe']),
+    );
+  }
+}
+
+/// Algo que te deben (un préstamo que hiciste).
+class TeDeben {
+  const TeDeben({required this.persona, required this.saldo, required this.prestado, required this.pagado});
+
+  final String persona;
+  final num saldo;
+  final num prestado;
+  final num pagado;
+
+  factory TeDeben.fromJson(Map<String, dynamic> j) =>
+      TeDeben(persona: _txt(j['persona']) ?? '', saldo: _num(j['saldo']), prestado: _num(j['prestado']), pagado: _num(j['pagado']));
+}
+
+/// Algo que debes: una deuda con abonos libres (`deuda_libre`, con id y abonos) o un saldo de un préstamo (`prestamo`).
+class Debes {
+  const Debes({
+    required this.tipo,
+    this.id,
+    required this.persona,
+    this.descripcion,
+    required this.montoTotal,
+    required this.abonado,
+    required this.pendiente,
+    this.ultimoAbono,
+  });
+
+  final String tipo;
+  final int? id;
+  final String persona;
+  final String? descripcion;
+  final num montoTotal;
+  final num abonado;
+  final num pendiente;
+  final String? ultimoAbono;
+
+  bool get esDeudaLibre => tipo == 'deuda_libre' && id != null;
+
+  factory Debes.fromJson(Map<String, dynamic> j) {
+    final esLibre = j['tipo'] == 'deuda_libre';
+    return Debes(
+      tipo: _txt(j['tipo']) ?? 'prestamo',
+      id: j['id'] == null ? null : _int(j['id']),
+      persona: _txt(j['persona']) ?? '',
+      descripcion: _txt(j['descripcion']),
+      montoTotal: _num(esLibre ? j['monto_total'] : j['saldo']),
+      abonado: _num(j['abonado']),
+      pendiente: _num(esLibre ? j['pendiente'] : j['saldo']),
+      ultimoAbono: _txt(j['ultimo_abono']),
+    );
+  }
+}
+
+class Deudas {
+  const Deudas({required this.teDeben, required this.debes, required this.totalTeDeben, required this.totalDebes});
+
+  final List<TeDeben> teDeben;
+  final List<Debes> debes;
+  final num totalTeDeben;
+  final num totalDebes;
+
+  factory Deudas.fromJson(Map<String, dynamic> j) => Deudas(
+        teDeben: _lista(j['te_deben']).map(TeDeben.fromJson).toList(),
+        debes: _lista(j['debes']).map(Debes.fromJson).toList(),
+        totalTeDeben: _num(j['total_te_deben']),
+        totalDebes: _num(j['total_debes']),
+      );
+}
+
+class Abono {
+  const Abono({required this.id, required this.monto, required this.fecha, this.movimientoId, required this.conComprobante});
+
+  final int id;
+  final num monto;
+  final String fecha;
+  final int? movimientoId;
+  final bool conComprobante;
+
+  factory Abono.fromJson(Map<String, dynamic> j) => Abono(
+        id: _int(j['id']),
+        monto: _num(j['monto']),
+        fecha: _txt(j['fecha']) ?? '',
+        movimientoId: j['movimiento_id'] == null ? null : _int(j['movimiento_id']),
+        conComprobante: j['con_comprobante'] == true,
+      );
+}
+
+/// Los tokens que entrega el login y el refresco.
+class Tokens {
+  const Tokens({required this.acceso, required this.refresco});
+
+  final String acceso;
+  final String refresco;
+
+  factory Tokens.fromJson(Map<String, dynamic> j) => Tokens(acceso: '${j['access_token']}', refresco: '${j['refresh_token']}');
+}
