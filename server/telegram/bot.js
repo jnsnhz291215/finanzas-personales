@@ -45,6 +45,7 @@ import { crearBorradoTotal } from './borradoTotalBot.js';
 import { crearCargasBot } from './cargasBot.js';
 import { crearRespaldosIngresoBot } from './respaldosIngresoBot.js';
 import { crearAhorrosBot } from './ahorrosBot.js';
+import { crearSincronizarBot } from './sincronizarBot.js';
 import { ultimos as ultimosIngresos, preguntaIngresoBase, sueldoSirveDeBase } from '../respaldosIngreso.js';
 import { instalarBufferErrores } from './bufferErrores.js';
 import { crearLimpiar } from './limpiarBot.js';
@@ -124,6 +125,7 @@ let cargasBot = null;
 let respaldosIngreso = null;
 // Capturas de Mercado Pago, /ahorros y el aviso si pasan 30 días (ahorrosBot.js)
 let ahorros = null;
+let sincronizar = null;
 let limpiar = null;
 let cuotasGestion = null;
 let deudas = null;
@@ -503,6 +505,8 @@ export async function iniciarBot() {
     ahorros = crearAhorrosBot({ bot, enviar, editar, responderCallback, esc, esChatAutorizado, descargarBuffer, chatId: () => allowedChatIds[0] ?? null });
     ahorros.configurarComandos();
     ahorros.iniciar();
+    sincronizar = crearSincronizarBot({ bot, enviar, editar, responderCallback, esc, esChatAutorizado });
+    sincronizar.configurarComandos();
     mantenimiento = crearMantenimiento({
       bot, enviar, editar, responderCallback, esc, esChatAutorizado,
       iniciarRestauracion: (chatId, messageId) => borradoTotal.iniciarRestauracion(chatId, messageId)
@@ -1115,6 +1119,10 @@ function configurarManejadores() {
     }
 
     // Botones de los respaldos de ingresos y de «usar el último sueldo como ingreso base»
+    if (sincronizar && await sincronizar.manejarCallback(cb, chatId, data)) {
+      return;
+    }
+
     if (ahorros && await ahorros.manejarCallback(cb, chatId, data)) {
       return;
     }
@@ -3591,7 +3599,7 @@ async function cancelarTodo(chatId) {
       if (tx.messageId) await bot.editMessageReplyMarkup({ inline_keyboard: [] }, { chat_id: chatId, message_id: tx.messageId }).catch(() => {});
       flujos++;
     }
-    for (const modulo of [cuotas, cuotasGestion, deudas, editarCuenta, admin, borradoTotal, cargasBot, respaldosIngreso]) {
+    for (const modulo of [cuotas, cuotasGestion, deudas, editarCuenta, admin, borradoTotal, cargasBot, respaldosIngreso, sincronizar]) {
       flujos += (await modulo?.cancelarFlujo?.(chatId)) ?? 0;
     }
 

@@ -2,6 +2,8 @@ import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../pantallas/sincronizar.dart';
+
 /// Desde este ancho la navegación es una barra superior con las secciones; por debajo (celular y tablet), un AppBar con menú y un Drawer.
 const double anchoEscritorio = 900;
 
@@ -78,6 +80,17 @@ class ShellApp extends StatelessWidget {
                 for (final d in _destinos.take(ultimo))
                   NavigationDrawerDestination(icon: FaIcon(d.icono, size: 18), label: Text(d.etiqueta)),
                 const Padding(padding: EdgeInsets.fromLTRB(28, 8, 28, 8), child: Divider(height: 1)),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: ListTile(
+                    leading: const FaIcon(FontAwesomeIcons.arrowsRotate, size: 18),
+                    title: const Text('Sincronizar'),
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      _abrirSincronizar(context);
+                    },
+                  ),
+                ),
                 NavigationDrawerDestination(icon: FaIcon(_destinos[ultimo].icono, size: 18), label: Text(_destinos[ultimo].etiqueta)),
               ],
             ),
@@ -133,6 +146,11 @@ class _BarraSuperior extends StatelessWidget {
                   child: Row(children: [for (var i = 0; i < ultimo; i++) _boton(context, i)]),
                 ),
               ),
+              IconButton(
+                tooltip: 'Sincronizar',
+                onPressed: () => _abrirSincronizar(context),
+                icon: const FaIcon(FontAwesomeIcons.arrowsRotate, size: 16),
+              ),
               _boton(context, ultimo),
             ]),
           ),
@@ -140,4 +158,8 @@ class _BarraSuperior extends StatelessWidget {
       ),
     );
   }
+}
+
+void _abrirSincronizar(BuildContext context) {
+  showDialog<void>(context: context, builder: (_) => const DialogoSincronizar());
 }

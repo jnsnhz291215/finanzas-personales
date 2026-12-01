@@ -181,22 +181,33 @@ function datosPares(salida, entrada) {
   });
 }
 
-export async function detectarTraspasos() {
-  if (enCurso) return { altos: 0, bajos: 0, pendientes: 0 };
+/**
+ * Busca traspasos. Sin argumentos mira los últimos 21 días y escribe (liga los de alta confianza y deja el resto en espera).
+ * `escribir: false` solo devuelve el plan. `desde`/`hasta` amplían el rango (la sincronización pasa todo el historial).
+ */
+export async function detectarTraspasos({ desde = null, hasta = null, escribir = true } = {}) {
+  if (enCurso) return { altos: 0, bajos: 0, pendientes: 0, paresAltos: [], paresBajos: [], sueltos: [] };
   enCurso = true;
   try {
     const query = await consulta();
     const ctx = await contexto();
-    const desde = sumarDias(fechaHoySantiago(), -21);
+    const desdeFecha = desde || sumarDias(fechaHoySantiago(), -21);
+    const hastaFecha = hasta || '9999-12-31';
     const [movimientos] = await query(
-      `SELECT id, cuenta_id, fecha, descripcion, monto, tipo, tipo_movimiento, estado_calce, traspaso_id
+      `SELECT id, cuenta_id, fecha, descripcion, monto, tipo, tipo_movimiento, estado_calce, traspaso_id, importado_de, huella
        FROM movimientos
-       WHERE (fecha >= ? AND (estado_calce IS NULL OR estado_calce = '' OR estado_calce = 'pendiente'))
+       WHERE ((fecha >= ? AND fecha <= ?) AND (estado_calce IS NULL OR estado_calce = '' OR estado_calce = 'pendiente'))
           OR estado_calce = 'pendiente'`,
-      [desde]
+      [desdeFecha, hastaFecha]
     );
     const lista = movimientos.map((m) => ({ ...m, id: Number(m.id), cuenta_id: Number(m.cuenta_id), fecha: String(m.fecha).slice(0, 10) }));
     const { altos, bajos, usados } = proponerTraspasos(lista, ctx.cuentas, ctx);
+    const sueltos = lista.filter((m) => !usados.has(m.id) && !m.traspaso_id && !SIN_CALCE.has(m.tipo_movimiento)
+      && ['cargo', 'abono'].includes(m.tipo)
+      && (m.estado_calce === 'pendiente' || (m.estado_calce !== 'por_confirmar' && pareceUnLado(m, ctx.cuentas, ctx))));
+    if (!escribir) {
+      return { altos: altos.length, bajos: bajos.length, pendientes: sueltos.length, paresAltos: altos, paresBajos: bajos, sueltos };
+    }
     for (const par of altos) await ligar(par.salida, par.entrada, ctx.cuentas);
 
     if (bajos.length > 0) {
@@ -253,7 +264,7 @@ export async function detectarTraspasos() {
     } catch (error) {
       console.error('Error al avisar un traspaso:', error.code ?? error.name);
     }
-    return { altos: altos.length, bajos: bajos.length, pendientes };
+    return { altos: altos.length, bajos: bajos.length, pendientes, paresAltos: altos, paresBajos: bajos, sueltos };
   } finally {
     enCurso = false;
   }

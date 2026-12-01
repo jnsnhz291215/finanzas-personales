@@ -267,6 +267,31 @@ class Repositorio {
 
   Future<List<int>> bytesCaptura(int cuentaId, int id) => _api.getBytes('/ahorros/$cuentaId/archivo/$id');
 
+  Future<Sincronizacion> iniciarSincronizacion({String modo = 'revisar', String? desde, String? hasta}) async {
+    final j = await _api.post('/sincronizar', cuerpo: {
+      'modo': modo,
+      if (desde != null && desde.isNotEmpty) 'desde': desde,
+      if (hasta != null && hasta.isNotEmpty) 'hasta': hasta,
+    });
+    return Sincronizacion.fromJson(j);
+  }
+
+  Future<List<Sincronizacion>> sincronizaciones() async {
+    final j = await _api.get('/sincronizaciones');
+    final lista = j['sincronizaciones'];
+    return lista is List ? lista.whereType<Map>().map((e) => Sincronizacion.fromJson(Map<String, dynamic>.from(e))).toList() : <Sincronizacion>[];
+  }
+
+  Future<Sincronizacion> sincronizacion(int id) async {
+    final j = await _api.get('/sincronizaciones/$id');
+    return Sincronizacion.fromJson(Map<String, dynamic>.from(j['sincronizacion'] as Map));
+  }
+
+  Future<Sincronizacion> deshacerSincronizacion(int id) async {
+    final j = await _api.post('/sincronizaciones/$id/deshacer');
+    return Sincronizacion.fromJson(Map<String, dynamic>.from(j['sincronizacion'] as Map));
+  }
+
   /// Las cuentas activas (GET /cuentas): id, nombre, tipo y sus últimos 4 dígitos.
   Future<List<Cuenta>> cuentas() async {
     final j = await _api.get('/cuentas');

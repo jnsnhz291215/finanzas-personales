@@ -543,6 +543,30 @@ Una foto con el texto «ahorro», «mercado pago» o «mp» (ejemplo: «ahorro m
 
 Con cada cartola, captura, carga o movimiento se buscan pares del mismo monto, una salida y una entrada en cuentas propias distintas, a ±3 días hábiles (sábado y domingo no cuentan). Si la glosa nombra a Juan, su RUT, la otra institución o dice transferencia/traspaso, y hay un solo candidato claro, se ligan con `traspaso_id` y no cuentan como gasto ni ingreso. Si el destino es una cuenta de ahorro, el abono es además un depósito de ahorro. Con varios candidatos o una glosa poco clara queda en espera con el motivo «Posible traspaso entre tus cuentas» y Telegram pregunta **Sí es el mismo**, **No son distintos** y **Cerrar**. Si solo llegó un lado, queda `estado_calce: "pendiente"` y se vuelve a buscar; a los 15 días se pregunta una vez. Lo confirmado o rechazado no se vuelve a preguntar.
 
+## Sincronizar
+
+Vuelve a leer las cartolas, las capturas de Mercado Pago y los respaldos guardados, los compara con lo registrado y explica lo que no cuadra. No borra movimientos.
+
+`revisar` (el modo por defecto) no cambia datos financieros: solo deja el informe. `aplicar` primero crea un respaldo como el del borrado total y después solo hace cambios reversibles: marca como duplicado el origen de menor calidad (cartola por encima de captura o texto), liga traspasos de alta confianza, recalcula contadores de cuotas que no superan el total y liga un abono con su única transferencia. Lo demás queda en espera para `/pendientes`. Cada cambio queda en `historial_cambios`.
+
+Una sola sincronización a la vez (`409` si ya hay otra). Corre en segundo plano.
+
+### `POST /api/v1/sincronizar`
+
+Cuerpo `{ "modo": "revisar" | "aplicar", "desde": "AAAA-MM-DD", "hasta": "AAAA-MM-DD" }`. `desde` y `hasta` son opcionales: sin ellos, todo el historial. Responde `202` al instante: `{ "id", "estado": "en_curso", "modo", "desde", "hasta" }`.
+
+### `GET /api/v1/sincronizaciones` y `GET /api/v1/sincronizaciones/:id`
+
+La lista trae fecha, modo, rango, estado y resumen. El detalle trae `problemas`: cada uno con `tipo`, `cuenta`, `fecha`, `monto`, `origen` (`cartola`, `captura`, `texto`, `manual` o `respaldo`), `archivo`, `mensaje`, `que_no_cuadra`, `por_que`, `accion_sugerida` y `estado` (`pendiente` o `aplicado`).
+
+### `POST /api/v1/sincronizaciones/:id/deshacer`
+
+Revierte lo aplicado (quita la marca de duplicado, desliga traspasos y abonos, devuelve contadores). No borra movimientos. `409` si no era una aplicada terminada o si ya estaba deshecha.
+
+### Telegram
+
+`/sincronizar` (o `/sync`) pregunta **Revisar**, **Aplicar** y **Cerrar**. Al terminar manda un resumen corto y **Ver detalle** muestra los problemas de a uno, con **Cerrar**.
+
 ## Sistema: borrado total
 
 Borra **todos los datos** del sistema. Exige token y un código de confirmación que llega por Telegram, **distinto al del login**: 6 dígitos, vale 5 minutos, se usa una sola vez y se anula tras 5 intentos fallidos. También se puede lanzar desde Telegram con `/borrartodo`.
@@ -550,7 +574,7 @@ Borra **todos los datos** del sistema. Exige token y un código de confirmación
 Qué hace `borrarTodo()` (la misma función para la API y el bot), en este orden:
 
 1. **Respaldo completo** en `respaldos/borrado-AAAAMMDD-HHMMSS/` del storage (volcado de la base, copia de los archivos subidos y `contenido.json` con los conteos). Si falla, **no se borra nada** y el error dice el paso (`respaldo`) y la causa.
-2. **Borrado de la base en una transacción**: movimientos, cuentas y tarjetas, cuotas y sus grupos, deudas y abonos, gastos fijos, reglas, categorías, cartolas importadas y sus cargos, datos de transferencia, historial, chat, botones temporales, saldos y movimientos de ahorro, capturas, alias, calces rechazados y preferencias. No toca el esquema. Se conservan `usuario` (la credencial de la web antigua) y `plan_ahorro` (solo vuelve a sus valores por defecto). El respaldo previo incluye esas tablas (el volcado de la base) y los archivos de `finanzas/ahorros/`.
+2. **Borrado de la base en una transacción**: movimientos, cuentas y tarjetas, cuotas y sus grupos, deudas y abonos, gastos fijos, reglas, categorías, cartolas importadas y sus cargos, datos de transferencia, historial, chat, botones temporales, saldos y movimientos de ahorro, capturas, alias, calces rechazados, preferencias e informes de sincronización. No toca el esquema. Se conservan `usuario` (la credencial de la web antigua) y `plan_ahorro` (solo vuelve a sus valores por defecto). El respaldo previo incluye esas tablas (el volcado de la base) y los archivos de `finanzas/ahorros/`.
 3. **Archivos subidos**: se vacía el storage salvo `respaldos/` (también `finanzas/ahorros/`) y se recrean las carpetas base.
 4. **Sesiones de la app**: se cierran todas (incluida la que pidió el borrado).
 5. **Semillas**: se recrean las categorías base, el plan de ahorro y, si faltan, las dos cuentas de Mercado Pago y los alias.

@@ -114,7 +114,8 @@ const FRASES = {
   restaurar: (o, c) => `No pude restaurar ${o}: ${c}.`,
   compilar_app: (o, c) => `No pude compilar ${o}: ${c}. Dejo la versión anterior de la app.`,
   mantenimiento: (o, c) => `No pude ejecutar ${o}: ${c}.`,
-  gemini: (o, c) => `No pude consultar a Gemini para ${o}: ${c}. Sigo solo con las reglas locales.`
+  gemini: (o, c) => `No pude consultar a Gemini para ${o}: ${c}. Sigo solo con las reglas locales.`,
+  sincronizar: (o, c) => `No pude sincronizar ${o}: ${c}.`
 };
 
 /** Registra el detalle completo (con stack y causa) sin secretos */

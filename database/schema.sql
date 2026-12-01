@@ -99,6 +99,7 @@ CREATE TABLE IF NOT EXISTS movimientos (
   estado_calce VARCHAR(20) NULL,
   hora VARCHAR(5) NULL,
   huella VARCHAR(160) NULL,
+  duplicado_de INT NULL,
   creado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   actualizado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   FOREIGN KEY (cuenta_id) REFERENCES cuentas(id) ON DELETE CASCADE,
@@ -409,4 +410,18 @@ CREATE TABLE IF NOT EXISTS calces_rechazados (
 CREATE TABLE IF NOT EXISTS preferencias (
   clave VARCHAR(60) PRIMARY KEY,
   valor VARCHAR(200) NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Informes de sincronizar. El detalle (problemas y cambios reversibles) va en JSON.
+CREATE TABLE IF NOT EXISTS sincronizaciones (
+  id INT PRIMARY KEY AUTO_INCREMENT,
+  fecha VARCHAR(20) NOT NULL,
+  modo VARCHAR(12) NOT NULL,
+  desde_fecha VARCHAR(10) NULL,
+  hasta_fecha VARCHAR(10) NULL,
+  estado VARCHAR(12) NOT NULL,
+  resumen LONGTEXT NULL,
+  detalle LONGTEXT NULL,
+  respaldo VARCHAR(200) NULL,
+  creado BIGINT NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

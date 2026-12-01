@@ -144,6 +144,24 @@ export async function migrarAhorros(q, motor) {
   for (const sql of tablas(motor)) await q(sql);
   await indiceHuella(q, motor);
   await sembrar(q, motor);
+  await agregar(q, 'movimientos', motor, [['duplicado_de', 'INTEGER']]);
+  const pk = motor === 'sqlite' ? 'INTEGER PRIMARY KEY AUTOINCREMENT' : 'INT PRIMARY KEY AUTO_INCREMENT';
+  const engine = motor === 'sqlite' ? '' : ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci';
+  const largo = motor === 'sqlite' ? 'TEXT' : 'LONGTEXT';
+  await q(
+    `CREATE TABLE IF NOT EXISTS sincronizaciones (
+      id ${pk},
+      fecha ${motor === 'sqlite' ? 'TEXT' : 'VARCHAR(20)'} NOT NULL,
+      modo ${motor === 'sqlite' ? 'TEXT' : 'VARCHAR(12)'} NOT NULL,
+      desde_fecha ${motor === 'sqlite' ? 'TEXT' : 'VARCHAR(10)'},
+      hasta_fecha ${motor === 'sqlite' ? 'TEXT' : 'VARCHAR(10)'},
+      estado ${motor === 'sqlite' ? 'TEXT' : 'VARCHAR(12)'} NOT NULL,
+      resumen ${largo},
+      detalle ${largo},
+      respaldo ${motor === 'sqlite' ? 'TEXT' : 'VARCHAR(200)'},
+      creado ${motor === 'sqlite' ? 'INTEGER NOT NULL' : 'BIGINT NOT NULL'}
+    )${engine}`
+  );
 }
 
 /** Tras un borrado total: las cuentas de Mercado Pago y los alias vuelven a crearse si faltan. */

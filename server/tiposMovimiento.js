@@ -43,7 +43,7 @@ export function sqlExcluirInternos(alias = '') {
  * ligado, pendiente o por confirmar tampoco cuenta. Un calce rechazado sí cuenta.
  */
 export function sqlContable(alias = '') {
-  return `${sqlExcluirInternos(alias)} AND (${alias}estado_calce IS NULL OR ${alias}estado_calce = '' OR ${alias}estado_calce = 'rechazado')`;
+  return `${sqlExcluirInternos(alias)} AND (${alias}estado_calce IS NULL OR ${alias}estado_calce = '' OR ${alias}estado_calce = 'rechazado') AND ${alias}duplicado_de IS NULL`;
 }
 
 export function requiereDestino(tipoMovimiento) {

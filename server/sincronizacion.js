@@ -1,0 +1,855 @@
+/**
+ * Sincronizar: vuelve a leer cartolas, capturas y respaldos guardados, los compara con lo registrado y deja un informe.
+ * 'revisar' no cambia datos financieros. 'aplicar' solo hace cambios reversibles (marca duplicados, liga traspasos de alta
+ * confianza, recalcula contadores y liga abonos) después de un respaldo. Nunca borra movimientos.
+ *
+ * Cada problema dice la cuenta, la fecha, el monto, el origen, el archivo, qué no cuadra, por qué y si se aplicó o quedó en espera.
+ */
+
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fechaHoySantiago, sumarDias } from './telegram/fechas.js';
+import { normalizar } from './telegram/cuentas.js';
+import { claveMovimiento } from './cartolas.js';
+import { parsearTextoMercadoPago, huellaFila } from './capturasMercadoPago.js';
+import { detectarTraspasos } from './traspasos.js';
+import { describirError } from './telegram/errores.js';
+import { rutaRaiz, dentroDe } from './storage.js';
+import { crearRespaldo } from './reset.js';
+
+const CALIDAD = { cartola: 5, respaldo: 4, manual: 3, captura: 2, texto: 1 };
+
+function fallo(causa, estado = 409) {
+  return Object.assign(new Error(causa), { paso: 'sincronizar', estado, esValidacion: true });
+}
+
+async function consulta() {
+  return (await import('./db.js')).query;
+}
+
+const dinero = (n) => {
+  const r = Math.round(Number(n) || 0);
+  return `${r < 0 ? '-' : ''}$${Math.abs(r).toLocaleString('es-CL')}`;
+};
+
+const fechaCL = (iso) => {
+  const m = String(iso ?? '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : String(iso ?? '');
+};
+
+export function enRango(fecha, desde, hasta) {
+  const f = String(fecha ?? '').slice(0, 10);
+  if (!f) return !desde && !hasta;
+  if (desde && f < desde) return false;
+  if (hasta && f > hasta) return false;
+  return true;
+}
+
+export function glosaParecida(a, b) {
+  const x = normalizar(a).replace(/\s+/g, ' ').trim();
+  const y = normalizar(b).replace(/\s+/g, ' ').trim();
+  if (x.length < 3 || y.length < 3) return false;
+  if (x === y || x.includes(y) || y.includes(x)) return true;
+  const tokens = (s) => s.split(' ').filter((t) => t.length > 3);
+  const ta = tokens(x);
+  const tb = new Set(tokens(y));
+  if (ta.length === 0 || tb.size === 0) return false;
+  const comunes = ta.filter((t) => tb.has(t)).length;
+  return comunes > 0 && comunes / Math.min(ta.length, tb.size) >= 0.5;
+}
+
+export function origenDe(m) {
+  const ruta = String(m.importado_de || '');
+  if (m.huella || ruta.includes('finanzas/ahorros')) return 'captura';
+  if (m.importado_de) return 'cartola';
+  if (m.texto) return 'texto';
+  if (m.respaldo) return 'respaldo';
+  return 'manual';
+}
+
+export function calidadDe(m) {
+  return CALIDAD[origenDe(m)] ?? 0;
+}
+
+/** Diferencia entre dos saldos informados y los movimientos de por medio. El primero es el ancla. */
+export function conciliarPuntos(nombre, puntos, movimientos) {
+  const ordenados = [...puntos].sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
+  const problemas = [];
+  for (let i = 1; i < ordenados.length; i++) {
+    const previo = ordenados[i - 1];
+    const actual = ordenados[i];
+    let neto = 0;
+    for (const m of movimientos) {
+      const f = String(m.fecha).slice(0, 10);
+      if (f <= String(previo.fecha).slice(0, 10) || f > String(actual.fecha).slice(0, 10)) continue;
+      neto += Number(m.delta);
+    }
+    const calculado = Number(previo.saldo) + neto;
+    const diferencia = Math.round(Number(actual.saldo) - calculado);
+    if (diferencia === 0) continue;
+    problemas.push({
+      tipo: 'saldo',
+      cuenta: nombre,
+      cuenta_id: actual.cuenta_id ?? null,
+      fecha: String(actual.fecha).slice(0, 10),
+      monto: diferencia,
+      origen: actual.origen || 'captura',
+      archivo: actual.archivo ?? null,
+      mensaje: `Cuenta ${nombre}: saldo calculado ${dinero(calculado)} vs informado ${dinero(actual.saldo)} el ${fechaCL(actual.fecha)}, diferencia ${dinero(diferencia)}. Posible movimiento faltante entre el ${fechaCL(previo.fecha)} y el ${fechaCL(actual.fecha)}`,
+      que_no_cuadra: 'El saldo informado no coincide con el saldo anterior más los movimientos del tramo',
+      por_que: `Faltan o sobran ${dinero(diferencia)} entre el ${fechaCL(previo.fecha)} y el ${fechaCL(actual.fecha)}`,
+      accion_sugerida: 'Revisar si falta un movimiento en ese tramo',
+      estado: 'pendiente'
+    });
+  }
+  return problemas;
+}
+
+function resolverRuta(relativa) {
+  if (!relativa) return null;
+  const raiz = rutaRaiz();
+  const abs = path.resolve(raiz, String(relativa));
+  return dentroDe(raiz, abs) ? abs : null;
+}
+
+async function leerBuffer(relativa) {
+  const abs = resolverRuta(relativa);
+  if (!abs) return { ok: false, causa: 'la ruta queda fuera del storage' };
+  try {
+    return { ok: true, buffer: await fs.readFile(abs), abs };
+  } catch (error) {
+    return { ok: false, causa: error.code === 'ENOENT' ? 'el archivo no está en el storage' : 'no pude leer el archivo' };
+  }
+}
+
+function problemaBase(extra) {
+  return {
+    tipo: 'integridad', cuenta: null, cuenta_id: null, fecha: null, monto: null, origen: null, archivo: null,
+    movimiento_id: null, que_no_cuadra: '', por_que: '', accion_sugerida: '', estado: 'pendiente', ...extra
+  };
+}
+
+let corriendo = null;
+
+export function sincronizacionEnCurso() {
+  return corriendo !== null;
+}
+
+function validarPedido({ modo = 'revisar', desde = null, hasta = null } = {}) {
+  if (!['revisar', 'aplicar'].includes(modo)) throw fallo('modo debe ser revisar o aplicar', 400);
+  const fecha = (v, nombre) => {
+    if (v === null || v === undefined || v === '') return null;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(v))) throw fallo(`${nombre} debe ser AAAA-MM-DD`, 400);
+    return String(v);
+  };
+  const d = fecha(desde, 'desde');
+  const h = fecha(hasta, 'hasta');
+  if (d && h && d > h) throw fallo('desde no puede ser posterior a hasta', 400);
+  return { modo, desde: d, hasta: h };
+}
+
+function fechaAhora(ms = Date.now()) {
+  const texto = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'America/Santiago', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+  }).format(new Date(ms));
+  return texto.replace(' ', 'T');
+}
+
+export async function pedirSincronizacion(pedido = {}) {
+  const opciones = validarPedido(pedido);
+  if (corriendo) throw fallo('Ya hay una sincronización en curso');
+  const query = await consulta();
+  const ahora = Date.now();
+  const [r] = await query(
+    `INSERT INTO sincronizaciones (fecha, modo, desde_fecha, hasta_fecha, estado, resumen, detalle, creado)
+     VALUES (?, ?, ?, ?, 'en_curso', ?, ?, ?)`,
+    [fechaAhora(ahora), opciones.modo, opciones.desde, opciones.hasta, JSON.stringify({ fase: 'empezando', hecho: 0, total: 0 }), JSON.stringify({ problemas: [], cambios: [] }), ahora]
+  );
+  const id = Number(r.insertId);
+  corriendo = ejecutar(id, opciones).finally(() => { corriendo = null; });
+  return { id, estado: 'en_curso', modo: opciones.modo, desde: opciones.desde, hasta: opciones.hasta };
+}
+
+async function guardar(id, campos) {
+  const query = await consulta();
+  const sets = [];
+  const params = [];
+  for (const [k, v] of Object.entries(campos)) {
+    sets.push(`${k} = ?`);
+    params.push(v);
+  }
+  params.push(id);
+  await query(`UPDATE sincronizaciones SET ${sets.join(', ')} WHERE id = ?`, params);
+}
+
+function resumir(problemas, modo) {
+  const aplicados = problemas.filter((p) => p.estado === 'aplicado');
+  const duplicados = aplicados.filter((p) => p.tipo === 'duplicado').length;
+  const traspasos = aplicados.filter((p) => p.tipo === 'traspaso').length;
+  const saldos = problemas.filter((p) => p.tipo === 'saldo');
+  const abiertas = problemas.filter((p) => p.estado !== 'aplicado').length;
+  const partes = [];
+  if (duplicados) partes.push(`${duplicados} duplicado${duplicados === 1 ? '' : 's'} ligado${duplicados === 1 ? '' : 's'}`);
+  if (traspasos) partes.push(`${traspasos} traspaso${traspasos === 1 ? '' : 's'} calzado${traspasos === 1 ? '' : 's'}`);
+  if (saldos.length) {
+    const cuenta = saldos[0].cuenta || 'una cuenta';
+    partes.push(`${saldos.length} diferencia${saldos.length === 1 ? '' : 's'} de saldo${saldos.length === 1 ? ` en ${cuenta}` : ''}`);
+  }
+  const texto = partes.length ? partes.join(', ') : (abiertas === 0 ? 'Todo cuadra' : `${abiertas} diferencia${abiertas === 1 ? '' : 's'} en espera`);
+  return { modo, duplicados, traspasos, diferencias_saldo: saldos.length, problemas: problemas.length, aplicados: aplicados.length, pendientes: abiertas, texto, fase: 'lista' };
+}
+
+export async function ejecutar(id, opciones) {
+  const problemas = [];
+  const cambios = [];
+  try {
+    const query = await consulta();
+    const { modo, desde, hasta } = opciones;
+    if (modo === 'aplicar') {
+      await guardar(id, { resumen: JSON.stringify({ fase: 'respaldo', hecho: 0, total: 0, texto: 'Creando el respaldo' }) });
+      const respaldo = await crearRespaldo('sincronizacion');
+      await guardar(id, { respaldo: respaldo.ruta });
+      cambios.push({ tipo: 'respaldo', ruta: respaldo.ruta });
+    }
+
+    const [cuentas] = await query('SELECT id, nombre, nombre_mostrar, tipo, banco FROM cuentas');
+    const nombreCuenta = new Map(cuentas.map((c) => [Number(c.id), c.nombre_mostrar || c.nombre]));
+    const [movs] = await query(
+      `SELECT id, cuenta_id, fecha, descripcion, monto, tipo, tipo_movimiento, importado_de, archivo_respaldo, huella, traspaso_id, estado_calce, duplicado_de, compra_cuota_id, numero_cuota
+       FROM movimientos`
+    );
+    const movimientos = movs.map((m) => ({
+      ...m,
+      id: Number(m.id),
+      cuenta_id: Number(m.cuenta_id),
+      fecha: String(m.fecha).slice(0, 10),
+      monto: Number(m.monto),
+      texto: false,
+      respaldo: false
+    }));
+    const [textos] = await query(`SELECT registro_id FROM mensajes_registro WHERE tipo = 'movimiento'`).catch(() => [[]]);
+    const deTexto = new Set((textos || []).map((t) => Number(t.registro_id)));
+    const [respaldosLigados] = await query('SELECT movimiento_id FROM respaldos_ingreso WHERE movimiento_id IS NOT NULL');
+    const deRespaldo = new Set(respaldosLigados.map((r) => Number(r.movimiento_id)));
+    for (const m of movimientos) {
+      if (deTexto.has(m.id) && !m.importado_de && !m.huella) m.texto = true;
+      if (deRespaldo.has(m.id)) m.respaldo = true;
+    }
+
+    await leerArchivos({ id, problemas, movimientos, nombreCuenta, desde, hasta, modo, cambios });
+    await duplicadosCruzados({ problemas, movimientos, nombreCuenta, desde, hasta, modo, cambios });
+    await traspasosDelRango({ id, problemas, movimientos, nombreCuenta, desde, hasta, modo, cambios });
+    await cuotasYAbonos({ problemas, nombreCuenta, desde, hasta, modo, cambios });
+    await saldos({ problemas, nombreCuenta, desde, hasta });
+    await integridad({ problemas, movimientos, nombreCuenta, desde, hasta });
+
+    const resumen = resumir(problemas, modo);
+    await guardar(id, { estado: 'lista', resumen: JSON.stringify(resumen), detalle: JSON.stringify({ problemas, cambios }) });
+    return { id, estado: 'lista', resumen, problemas };
+  } catch (error) {
+    const d = describirError(error, 'sincronizar', 'la sincronización');
+    problemas.push(problemaBase({
+      tipo: 'archivo', mensaje: d.causa, que_no_cuadra: 'La sincronización se detuvo', por_que: d.causa, accion_sugerida: 'Reintentar', archivo: null
+    }));
+    await guardar(id, {
+      estado: 'error',
+      resumen: JSON.stringify({ fase: 'error', texto: d.causa, problemas: problemas.length }),
+      detalle: JSON.stringify({ problemas, cambios })
+    }).catch(() => {});
+    return { id, estado: 'error' };
+  }
+}
+
+async function leerArchivos({ id, problemas, movimientos, nombreCuenta, desde, hasta, modo, cambios }) {
+  const query = await consulta();
+  const archivos = [];
+  const [cartolas] = await query('SELECT id, cuenta_id, ruta_archivo, periodo_desde, periodo_hasta, nombre_archivo FROM archivos_importados WHERE ruta_archivo IS NOT NULL');
+  for (const c of cartolas) {
+    if (c.periodo_hasta && desde && String(c.periodo_hasta).slice(0, 10) < desde) continue;
+    if (c.periodo_desde && hasta && String(c.periodo_desde).slice(0, 10) > hasta) continue;
+    archivos.push({ clase: 'cartola', ruta: c.ruta_archivo, cuenta_id: Number(c.cuenta_id), nombre: c.nombre_archivo || c.ruta_archivo });
+  }
+  const [capturas] = await query('SELECT id, cuenta_id, archivo, fecha, tipo FROM capturas_ahorro');
+  for (const c of capturas) {
+    if (!enRango(c.fecha, desde, hasta)) continue;
+    archivos.push({ clase: 'captura', ruta: c.archivo, cuenta_id: Number(c.cuenta_id), nombre: c.archivo, fecha: String(c.fecha).slice(0, 10), tipo: c.tipo });
+  }
+  const [respaldos] = await query('SELECT id, archivo, fecha, tipo, movimiento_id, monto FROM respaldos_ingreso');
+  for (const r of respaldos) {
+    if (r.fecha && !enRango(r.fecha, desde, hasta)) continue;
+    archivos.push({ clase: 'respaldo', ruta: r.archivo, nombre: r.archivo, fecha: r.fecha ? String(r.fecha).slice(0, 10) : null, tipo: r.tipo, movimiento_id: r.movimiento_id ? Number(r.movimiento_id) : null, monto: r.monto === null ? null : Number(r.monto), id: Number(r.id) });
+  }
+
+  const porHuella = new Map(movimientos.filter((m) => m.huella).map((m) => [m.huella, m]));
+  const porClave = new Map();
+  for (const m of movimientos) {
+    if (m.duplicado_de) continue;
+    const k = `${m.cuenta_id}|${claveMovimiento(m)}`;
+    const lista = porClave.get(k) ?? [];
+    lista.push(m);
+    porClave.set(k, lista);
+  }
+
+  for (let i = 0; i < archivos.length; i++) {
+    await guardar(id, { resumen: JSON.stringify({ fase: 'leyendo', hecho: i, total: archivos.length, texto: `Leyendo archivos (${i} de ${archivos.length})` }) });
+    const archivo = archivos[i];
+    const leido = await leerBuffer(archivo.ruta);
+    if (!leido.ok) {
+      problemas.push(problemaBase({
+        tipo: 'archivo', origen: archivo.clase === 'cartola' ? 'cartola' : archivo.clase === 'captura' ? 'captura' : 'respaldo',
+        archivo: archivo.ruta, cuenta_id: archivo.cuenta_id ?? null, cuenta: nombreCuenta.get(archivo.cuenta_id) ?? null,
+        mensaje: `${path.basename(String(archivo.ruta))}: ${leido.causa}`,
+        que_no_cuadra: 'El registro apunta a un archivo que no pude leer', por_que: leido.causa, accion_sugerida: 'Volver a subir el archivo'
+      }));
+      continue;
+    }
+    try {
+      if (archivo.clase === 'cartola') await compararCartola(archivo, leido.buffer, { problemas, porClave, nombreCuenta, desde, hasta, modo, cambios });
+      else if (archivo.clase === 'captura') await compararCaptura(archivo, leido.buffer, { problemas, porHuella, porClave, nombreCuenta, desde, hasta, modo, cambios });
+      else await compararRespaldo(archivo, leido.buffer, { problemas, movimientos, nombreCuenta, modo, cambios });
+    } catch (error) {
+      const d = describirError(error, archivo.clase === 'captura' ? 'ocr' : 'leer', path.basename(String(archivo.ruta)));
+      problemas.push(problemaBase({
+        tipo: 'archivo', origen: archivo.clase, archivo: archivo.ruta, cuenta: nombreCuenta.get(archivo.cuenta_id) ?? null, cuenta_id: archivo.cuenta_id ?? null,
+        mensaje: `${path.basename(String(archivo.ruta))}: ${d.causa}`, que_no_cuadra: 'El archivo no se pudo volver a leer', por_que: d.causa, accion_sugerida: 'Revisar el archivo'
+      }));
+    }
+  }
+  await archivosSueltos(problemas);
+}
+
+function tomarExacto(porClave, cuentaId, mov) {
+  const k = `${cuentaId}|${claveMovimiento(mov)}`;
+  const lista = porClave.get(k);
+  if (!lista || lista.length === 0) return null;
+  return lista.shift();
+}
+
+function tomarParecido(movimientosCuenta, mov) {
+  return movimientosCuenta.find((m) => !m.duplicado_de && Math.round(m.monto) === Math.round(mov.monto) && m.tipo === mov.tipo
+    && Math.abs((Date.parse(m.fecha) - Date.parse(mov.fecha)) / 86400000) <= 2 && glosaParecida(m.descripcion, mov.descripcion));
+}
+
+async function proponerNuevo(mov, archivo, { problemas, nombreCuenta, modo, cambios }) {
+  const cuenta = nombreCuenta.get(mov.cuenta_id) ?? 'sin cuenta';
+  problemas.push(problemaBase({
+    tipo: 'movimiento_nuevo', cuenta, cuenta_id: mov.cuenta_id, fecha: mov.fecha, monto: mov.monto, origen: archivo.clase === 'cartola' ? 'cartola' : 'captura',
+    archivo: archivo.ruta, mensaje: `${mov.descripcion} ${dinero(mov.monto)} del ${fechaCL(mov.fecha)} está en el archivo y no en los movimientos`,
+    que_no_cuadra: 'El archivo trae un movimiento que no está registrado', por_que: 'No hay otro con el mismo monto, fecha cercana y glosa parecida',
+    accion_sugerida: 'Confirmarlo en /pendientes', estado: 'pendiente'
+  }));
+  if (modo !== 'aplicar' || !mov.fecha || !mov.monto) return;
+  const query = await consulta();
+  const [carga] = await query(
+    `INSERT INTO cargas (origen, estado, creada, actualizada, recordatorio) VALUES ('sync', 'en_espera', ?, ?, 0)`,
+    [Date.now(), Date.now()]
+  );
+  const [esp] = await query(
+    `INSERT INTO movimientos_en_espera
+       (carga_id, orden, fecha, monto, tipo, descripcion, cuenta_id, cuenta_nombre, archivo, estado, motivo_codigo, motivo, preguntado)
+     VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, 'pendiente', 'sincronizacion', 'La sincronización lo encontró en un archivo y no estaba registrado', 0)`,
+    [carga.insertId, mov.fecha, Math.abs(mov.monto), mov.tipo, String(mov.descripcion).slice(0, 240), mov.cuenta_id, cuenta, archivo.ruta]
+  );
+  cambios.push({ tipo: 'espera', espera_id: Number(esp.insertId), carga_id: Number(carga.insertId) });
+  await anotarHistorial('crear_espera', Number(esp.insertId), null, { fecha: mov.fecha, monto: mov.monto });
+}
+
+async function compararCartola(archivo, buffer, ctx) {
+  const { analizarArchivo } = await import('./analisisArchivos.js');
+  const ext = path.extname(String(archivo.ruta)).toLowerCase();
+  const analisis = await analizarArchivo({ buffer, ext, nombre: path.basename(String(archivo.ruta)) });
+  if (analisis.estado !== 'ok') {
+    ctx.problemas.push(problemaBase({
+      tipo: 'archivo', origen: 'cartola', archivo: archivo.ruta, cuenta_id: archivo.cuenta_id, cuenta: ctx.nombreCuenta.get(archivo.cuenta_id) ?? null,
+      mensaje: `${path.basename(String(archivo.ruta))}: ${analisis.causa || 'no reconocí los movimientos'}`,
+      que_no_cuadra: 'La cartola no se pudo volver a leer', por_que: analisis.causa || analisis.estado, accion_sugerida: 'Revisar el archivo'
+    }));
+    return;
+  }
+  for (const m of analisis.movimientos) {
+    const fecha = String(m.fecha).slice(0, 10);
+    if (!enRango(fecha, ctx.desde, ctx.hasta)) continue;
+    const propuesto = { fecha, monto: Number(m.monto), tipo: m.tipo, descripcion: m.descripcion, cuenta_id: archivo.cuenta_id };
+    if (tomarExacto(ctx.porClave, archivo.cuenta_id, propuesto)) continue;
+    const cuentaMovs = [];
+    for (const grupo of ctx.porClave.values()) {
+      for (const item of grupo) if (item.cuenta_id === archivo.cuenta_id) cuentaMovs.push(item);
+    }
+    const parecido = tomarParecido(cuentaMovs, propuesto);
+    if (parecido) {
+      const k = `${parecido.cuenta_id}|${claveMovimiento(parecido)}`;
+      const grupo = ctx.porClave.get(k);
+      if (grupo) {
+        const i = grupo.indexOf(parecido);
+        if (i >= 0) grupo.splice(i, 1);
+      }
+      continue;
+    }
+    await proponerNuevo(propuesto, archivo, ctx);
+  }
+}
+
+async function compararCaptura(archivo, buffer, ctx) {
+  if (archivo.tipo === 'reserva') return;
+  const { leerImagenDetallada } = await import('./ocr.js');
+  const { aliasActivos } = await aliasParaCaptura();
+  const lectura = await leerImagenDetallada(buffer);
+  const parseo = parsearTextoMercadoPago(lectura.texto, {
+    fechaSubida: archivo.fecha || fechaHoySantiago(), aliasReserva: aliasActivos.reserva, aliasTitular: aliasActivos.titular, confianza: lectura.confianza
+  });
+  for (const fila of parseo.filas) {
+    if (fila.duplicada || !fila.fecha || fila.monto === null) continue;
+    if (!enRango(fila.fecha, ctx.desde, ctx.hasta)) continue;
+    const huella = fila.huella || huellaFila(fila);
+    if (huella && ctx.porHuella.has(huella)) continue;
+    const propuesto = {
+      fecha: fila.fecha, monto: Math.abs(Number(fila.monto)), tipo: Number(fila.monto) < 0 ? 'cargo' : 'abono',
+      descripcion: [fila.subtitulo, fila.nombre].filter(Boolean).join(' · '), cuenta_id: archivo.cuenta_id
+    };
+    if (tomarExacto(ctx.porClave, archivo.cuenta_id, propuesto)) continue;
+    const cuentaMovs = [];
+    for (const grupo of ctx.porClave.values()) {
+      for (const item of grupo) if (item.cuenta_id === archivo.cuenta_id) cuentaMovs.push(item);
+    }
+    if (tomarParecido(cuentaMovs, propuesto)) continue;
+    await proponerNuevo(propuesto, archivo, ctx);
+  }
+}
+
+async function aliasParaCaptura() {
+  const query = await consulta();
+  const [filas] = await query(`SELECT tipo, texto FROM alias_ahorro WHERE activo = 1`);
+  return {
+    aliasActivos: {
+      reserva: filas.filter((f) => f.tipo === 'reserva').map((f) => f.texto),
+      titular: filas.filter((f) => f.tipo === 'titular').map((f) => f.texto)
+    }
+  };
+}
+
+async function compararRespaldo(archivo, buffer, ctx) {
+  if (archivo.movimiento_id && ctx.movimientos.some((m) => m.id === archivo.movimiento_id)) return;
+  const { leerArchivo } = await import('./respaldosIngreso.js');
+  const ext = path.extname(String(archivo.ruta)).toLowerCase();
+  const leido = await leerArchivo({ buffer, ext }, { tipoSugerido: archivo.tipo });
+  if (!leido.monto || !leido.fecha) {
+    ctx.problemas.push(problemaBase({
+      tipo: 'archivo', origen: 'respaldo', archivo: archivo.ruta, fecha: archivo.fecha, monto: archivo.monto,
+      mensaje: `Respaldo ${path.basename(String(archivo.ruta))}: ${leido.causa || 'no pude leer monto y fecha'}`,
+      que_no_cuadra: 'El respaldo no tiene un ingreso ligado y no se pudo volver a leer', por_que: leido.causa || 'faltan monto o fecha',
+      accion_sugerida: 'Completar el respaldo a mano'
+    }));
+    return;
+  }
+  const parecido = ctx.movimientos.find((m) => m.tipo === 'abono' && Math.round(m.monto) === Math.round(Number(leido.monto))
+    && Math.abs((Date.parse(m.fecha) - Date.parse(leido.fecha)) / 86400000) <= 3);
+  ctx.problemas.push(problemaBase({
+    tipo: 'abono', origen: 'respaldo', archivo: archivo.ruta, fecha: leido.fecha, monto: Number(leido.monto),
+    mensaje: parecido
+      ? `Respaldo del ${fechaCL(leido.fecha)} por ${dinero(leido.monto)} calza con el movimiento ${parecido.id}, pero no está ligado`
+      : `Respaldo del ${fechaCL(leido.fecha)} por ${dinero(leido.monto)} no tiene un ingreso registrado`,
+    que_no_cuadra: 'El respaldo no está ligado a su ingreso', por_que: parecido ? 'Hay un abono parecido sin este vínculo' : 'No hay un abono de ese monto',
+    accion_sugerida: parecido ? 'Ligar el respaldo a ese ingreso' : 'Confirmar el ingreso en /pendientes',
+    estado: 'pendiente', movimiento_id: parecido?.id ?? null
+  }));
+  if (ctx.modo === 'aplicar' && parecido) {
+    const query = await consulta();
+    await query('UPDATE respaldos_ingreso SET movimiento_id = ? WHERE id = ? AND movimiento_id IS NULL', [parecido.id, archivo.id]);
+    ctx.problemas[ctx.problemas.length - 1].estado = 'aplicado';
+    ctx.cambios.push({ tipo: 'respaldo', respaldo_id: archivo.id, antes: null, despues: parecido.id });
+    await anotarHistorial('ligar_respaldo', archivo.id, { movimiento_id: null }, { movimiento_id: parecido.id });
+  }
+}
+
+async function duplicadosCruzados({ problemas, movimientos, nombreCuenta, desde, hasta, modo, cambios }) {
+  const vivos = movimientos.filter((m) => !m.duplicado_de && enRango(m.fecha, desde, hasta) && !m.traspaso_id);
+  const usados = new Set();
+  for (const a of vivos) {
+    if (usados.has(a.id)) continue;
+    const candidatos = vivos.filter((b) => b.id !== a.id && !usados.has(b.id) && b.cuenta_id === a.cuenta_id
+      && origenDe(a) !== origenDe(b) && Math.round(a.monto) === Math.round(b.monto) && a.tipo === b.tipo
+      && Math.abs((Date.parse(a.fecha) - Date.parse(b.fecha)) / 86400000) <= 2 && glosaParecida(a.descripcion, b.descripcion));
+    if (candidatos.length !== 1) {
+      if (candidatos.length > 1) {
+        problemas.push(problemaBase({
+          tipo: 'duplicado', cuenta: nombreCuenta.get(a.cuenta_id) ?? null, cuenta_id: a.cuenta_id, fecha: a.fecha, monto: a.monto,
+          origen: origenDe(a), archivo: a.importado_de || a.archivo_respaldo || null, movimiento_id: a.id,
+          mensaje: `${a.descripcion} ${dinero(a.monto)} del ${fechaCL(a.fecha)} se parece a varios movimientos: no lo marco solo`,
+          que_no_cuadra: 'Hay más de un candidato a duplicado', por_que: 'La glosa y el monto coinciden con varios', accion_sugerida: 'Elegirlo en /pendientes'
+        }));
+      }
+      continue;
+    }
+    const b = candidatos[0];
+    const menor = calidadDe(a) === calidadDe(b) ? (a.id > b.id ? a : b) : (calidadDe(a) < calidadDe(b) ? a : b);
+    const mayor = menor.id === a.id ? b : a;
+    const origenMenor = origenDe(menor);
+    const origenMayor = origenDe(mayor);
+    const etiqueta = (o) => (o === 'captura' ? 'captura de MP' : o);
+    const aplicado = modo === 'aplicar';
+    problemas.push(problemaBase({
+      tipo: 'duplicado', cuenta: nombreCuenta.get(menor.cuenta_id) ?? null, cuenta_id: menor.cuenta_id, fecha: menor.fecha, monto: menor.monto,
+      origen: origenMenor, archivo: menor.importado_de || menor.archivo_respaldo || null, movimiento_id: menor.id,
+      mensaje: `${menor.descripcion} ${dinero(menor.monto)} del ${fechaCL(menor.fecha)} aparece en ${etiqueta(origenMenor)} y en ${etiqueta(origenMayor)}: ${aplicado ? 'marcado como duplicado' : 'se marcaría como duplicado'}`,
+      que_no_cuadra: 'El mismo movimiento está cargado desde dos orígenes', por_que: `Mismo monto, fecha a ±2 días, misma cuenta y glosa parecida. Se conserva el de ${etiqueta(origenMayor)}`,
+      accion_sugerida: `Marcar el de ${etiqueta(origenMenor)} como duplicado, sin borrarlo`,
+      estado: aplicado ? 'aplicado' : 'pendiente'
+    }));
+    usados.add(a.id);
+    usados.add(b.id);
+    if (!aplicado) continue;
+    const query = await consulta();
+    await query('UPDATE movimientos SET duplicado_de = ? WHERE id = ? AND duplicado_de IS NULL', [mayor.id, menor.id]);
+    menor.duplicado_de = mayor.id;
+    cambios.push({ tipo: 'duplicado', movimiento_id: menor.id, antes: null, despues: mayor.id });
+    await anotarHistorial('marcar_duplicado', menor.id, { duplicado_de: null }, { duplicado_de: mayor.id });
+  }
+}
+
+async function traspasosDelRango({ problemas, nombreCuenta, desde, hasta, modo, cambios }) {
+  const antesMovs = modo === 'aplicar' ? await fotoMovimientos() : null;
+  const antesEspera = modo === 'aplicar' ? await idsEspera() : new Set();
+  const antesAhorro = modo === 'aplicar' ? await idsAhorro() : new Set();
+  const plan = await detectarTraspasos({ desde: desde || '1990-01-01', hasta: hasta || '9999-12-31', escribir: modo === 'aplicar' });
+  for (const par of plan.paresAltos ?? []) {
+    const cuenta = nombreCuenta.get(par.salida.cuenta_id) ?? null;
+    problemas.push(problemaBase({
+      tipo: 'traspaso', cuenta, cuenta_id: par.salida.cuenta_id, fecha: par.salida.fecha, monto: par.salida.monto, origen: origenDe(par.salida),
+      archivo: par.salida.importado_de || null, movimiento_id: par.salida.id,
+      mensaje: `${par.salida.descripcion} ${dinero(par.salida.monto)} del ${fechaCL(par.salida.fecha)} calza con la entrada del ${fechaCL(par.entrada.fecha)}: ${modo === 'aplicar' ? 'traspaso ligado' : 'se ligaría'}`,
+      que_no_cuadra: 'Una salida y una entrada del mismo monto entre cuentas propias', por_que: 'Alta confianza por la glosa y un solo candidato',
+      accion_sugerida: 'Ligar los dos movimientos', estado: modo === 'aplicar' ? 'aplicado' : 'pendiente'
+    }));
+  }
+  for (const par of plan.paresBajos ?? []) {
+    problemas.push(problemaBase({
+      tipo: 'traspaso', cuenta: nombreCuenta.get(par.salida.cuenta_id) ?? null, cuenta_id: par.salida.cuenta_id, fecha: par.salida.fecha, monto: par.salida.monto,
+      origen: origenDe(par.salida), movimiento_id: par.salida.id,
+      mensaje: `Posible traspaso de ${dinero(par.salida.monto)} el ${fechaCL(par.salida.fecha)}: quedó en espera`,
+      que_no_cuadra: 'Hay más de un candidato o la glosa no alcanza', por_que: 'No lo ligo solo', accion_sugerida: 'Confirmarlo en /pendientes',
+      estado: 'pendiente'
+    }));
+  }
+  if (modo !== 'aplicar') return;
+  const despues = await fotoMovimientos();
+  for (const [id, antes] of antesMovs) {
+    const ahora = despues.get(id);
+    if (!ahora) continue;
+    if (antes.traspaso_id === ahora.traspaso_id && antes.estado_calce === ahora.estado_calce && antes.tipo_movimiento === ahora.tipo_movimiento && antes.cuenta_destino_id === ahora.cuenta_destino_id) continue;
+    cambios.push({ tipo: 'traspaso', movimiento_id: id, antes, despues: ahora });
+    await anotarHistorial('ligar_traspaso', id, antes, ahora);
+  }
+  for (const esperaId of await idsEspera()) {
+    if (!antesEspera.has(esperaId)) cambios.push({ tipo: 'espera', espera_id: esperaId });
+  }
+  for (const ahorroId of await idsAhorro()) {
+    if (!antesAhorro.has(ahorroId)) cambios.push({ tipo: 'ahorro_nuevo', ahorro_id: ahorroId });
+  }
+}
+
+async function fotoMovimientos() {
+  const query = await consulta();
+  const [filas] = await query('SELECT id, traspaso_id, estado_calce, tipo_movimiento, cuenta_destino_id FROM movimientos');
+  return new Map(filas.map((f) => [Number(f.id), {
+    traspaso_id: f.traspaso_id ?? null, estado_calce: f.estado_calce ?? null, tipo_movimiento: f.tipo_movimiento, cuenta_destino_id: f.cuenta_destino_id ?? null
+  }]));
+}
+
+async function idsEspera() {
+  const query = await consulta();
+  const [filas] = await query(`SELECT id FROM movimientos_en_espera WHERE motivo_codigo IN ('posible_traspaso', 'traspaso_sin_par', 'sincronizacion')`);
+  return new Set(filas.map((f) => Number(f.id)));
+}
+
+async function idsAhorro() {
+  const query = await consulta();
+  const [filas] = await query('SELECT id FROM movimientos_ahorro');
+  return new Set(filas.map((f) => Number(f.id)));
+}
+
+async function cuotasYAbonos({ problemas, nombreCuenta, desde, hasta, modo, cambios }) {
+  const query = await consulta();
+  const [compras] = await query('SELECT id, alias, acreedor, total_cuotas, cuotas_pagadas, terminada FROM compras_cuotas');
+  const [pagos] = await query(`SELECT compra_cuota_id, COUNT(*) AS n FROM movimientos WHERE compra_cuota_id IS NOT NULL AND duplicado_de IS NULL GROUP BY compra_cuota_id`);
+  const porCompra = new Map(pagos.map((p) => [Number(p.compra_cuota_id), Number(p.n)]));
+  for (const c of compras) {
+    const n = porCompra.get(Number(c.id)) ?? 0;
+    const total = Number(c.total_cuotas);
+    const guardadas = Number(c.cuotas_pagadas);
+    if (n > total) {
+      problemas.push(problemaBase({
+        tipo: 'cuota', cuenta: c.acreedor, fecha: null, monto: null,
+        mensaje: `${c.alias} (${c.acreedor}): hay ${n} pagos y el total es ${total}`,
+        que_no_cuadra: 'Hay más cuotas pagadas que el total', por_que: 'Los movimientos ligados superan total_cuotas',
+        accion_sugerida: 'Revisar los pagos ligados. No cambié el contador'
+      }));
+      continue;
+    }
+    if (n === guardadas) continue;
+    problemas.push(problemaBase({
+      tipo: 'cuota', cuenta: c.acreedor, mensaje: `${c.alias}: el contador dice ${guardadas} y hay ${n} pagos ligados`,
+      que_no_cuadra: 'El contador de cuotas no coincide con los pagos', por_que: `${guardadas} guardadas y ${n} movimientos`,
+      accion_sugerida: `Dejar el contador en ${n}`, estado: modo === 'aplicar' ? 'aplicado' : 'pendiente'
+    }));
+    if (modo !== 'aplicar') continue;
+    await query('UPDATE compras_cuotas SET cuotas_pagadas = ?, terminada = ?, actualizado_en = CURRENT_TIMESTAMP WHERE id = ?', [n, n >= total ? 1 : 0, c.id]);
+    cambios.push({ tipo: 'cuota', compra_id: Number(c.id), antes: { cuotas_pagadas: guardadas, terminada: Number(c.terminada) }, despues: { cuotas_pagadas: n, terminada: n >= total ? 1 : 0 } });
+    await anotarHistorial('recalcular_cuota', Number(c.id), { cuotas_pagadas: guardadas, terminada: Number(c.terminada) }, { cuotas_pagadas: n, terminada: n >= total ? 1 : 0 });
+  }
+
+  const [abonos] = await query('SELECT id, deuda_id, monto, fecha, movimiento_id FROM abonos');
+  const [usados] = await query('SELECT movimiento_id FROM abonos WHERE movimiento_id IS NOT NULL');
+  const ocupados = new Set(usados.map((u) => Number(u.movimiento_id)));
+  const [todosIds] = await query('SELECT id FROM movimientos');
+  const existen = new Set(todosIds.map((m) => Number(m.id)));
+  const [candidatos] = await query(
+    `SELECT id, cuenta_id, fecha, descripcion, monto FROM movimientos
+     WHERE tipo = 'cargo' AND tipo_movimiento = 'transferencia_terceros' AND duplicado_de IS NULL`
+  );
+  for (const a of abonos) {
+    if (a.movimiento_id) {
+      if (!existen.has(Number(a.movimiento_id))) {
+        problemas.push(problemaBase({
+          tipo: 'abono', fecha: String(a.fecha).slice(0, 10), monto: Number(a.monto),
+          mensaje: `Abono de ${dinero(a.monto)} del ${fechaCL(a.fecha)} apunta a un movimiento que ya no existe`,
+          que_no_cuadra: 'El abono tiene un movimiento_id que no está', por_que: 'El pago ligado desapareció', accion_sugerida: 'Volver a ligar el abono'
+        }));
+      }
+      continue;
+    }
+    if (!enRango(a.fecha, desde, hasta)) continue;
+    const fecha = String(a.fecha).slice(0, 10);
+    const opciones = candidatos.filter((m) => !ocupados.has(Number(m.id)) && Math.round(Number(m.monto)) === Math.round(Number(a.monto))
+      && Math.abs((Date.parse(String(m.fecha).slice(0, 10)) - Date.parse(fecha)) / 86400000) <= 2);
+    if (opciones.length !== 1) {
+      problemas.push(problemaBase({
+        tipo: 'abono', fecha, monto: Number(a.monto),
+        mensaje: `Abono de ${dinero(a.monto)} del ${fechaCL(fecha)} sin transferencia ligada${opciones.length > 1 ? ' (hay varias parecidas)' : ''}`,
+        que_no_cuadra: 'El abono no tiene su transferencia', por_que: opciones.length > 1 ? 'Hay más de una transferencia del mismo monto' : 'No hay una transferencia de ese monto a ±2 días',
+        accion_sugerida: 'Ligar la transferencia en /pendientes'
+      }));
+      continue;
+    }
+    const mov = opciones[0];
+    problemas.push(problemaBase({
+      tipo: 'abono', fecha, monto: Number(a.monto), cuenta_id: Number(mov.cuenta_id), cuenta: nombreCuenta.get(Number(mov.cuenta_id)) ?? null,
+      movimiento_id: Number(mov.id), origen: 'manual',
+      mensaje: `Abono de ${dinero(a.monto)} del ${fechaCL(fecha)} calza con la transferencia ${mov.id}: ${modo === 'aplicar' ? 'ligado' : 'se ligaría'}`,
+      que_no_cuadra: 'El abono no estaba ligado a su transferencia', por_que: 'Mismo monto y fecha a ±2 días, una sola candidata',
+      accion_sugerida: 'Ligar el abono a esa transferencia', estado: modo === 'aplicar' ? 'aplicado' : 'pendiente'
+    }));
+    if (modo !== 'aplicar') continue;
+    await query('UPDATE abonos SET movimiento_id = ? WHERE id = ? AND movimiento_id IS NULL', [mov.id, a.id]);
+    ocupados.add(Number(mov.id));
+    cambios.push({ tipo: 'abono', abono_id: Number(a.id), antes: null, despues: Number(mov.id) });
+    await anotarHistorial('ligar_abono', Number(a.id), { movimiento_id: null }, { movimiento_id: Number(mov.id) });
+  }
+}
+
+async function saldos({ problemas, nombreCuenta, desde, hasta }) {
+  const query = await consulta();
+  const [dias] = await query('SELECT cuenta_id, fecha, saldo, etiqueta FROM saldos_dia');
+  const porCuenta = new Map();
+  for (const s of dias) {
+    const lista = porCuenta.get(Number(s.cuenta_id)) ?? [];
+    lista.push({ fecha: String(s.fecha).slice(0, 10), saldo: Number(s.saldo), cuenta_id: Number(s.cuenta_id), origen: 'captura', archivo: null });
+    porCuenta.set(Number(s.cuenta_id), lista);
+  }
+  const [movs] = await query(
+    `SELECT cuenta_id, fecha, monto, tipo FROM movimientos WHERE duplicado_de IS NULL AND (estado_calce IS NULL OR estado_calce = '' OR estado_calce = 'rechazado' OR estado_calce = 'pendiente' OR tipo_movimiento = 'transferencia_propia')`
+  );
+  for (const [cuentaId, puntos] of porCuenta) {
+    const deltas = movs.filter((m) => Number(m.cuenta_id) === cuentaId).map((m) => ({
+      fecha: String(m.fecha).slice(0, 10), delta: m.tipo === 'cargo' ? -Number(m.monto) : Number(m.monto)
+    }));
+    const hallados = conciliarPuntos(nombreCuenta.get(cuentaId) ?? `cuenta ${cuentaId}`, puntos, deltas)
+      .filter((p) => enRango(p.fecha, desde, hasta));
+    problemas.push(...hallados);
+  }
+  const [ahorros] = await query(`SELECT id, nombre, nombre_mostrar FROM cuentas WHERE tipo = 'ahorro' AND activa = 1`);
+  for (const cuenta of ahorros) {
+    const [puntos] = await query('SELECT fecha, saldo FROM saldos_ahorro WHERE cuenta_id = ?', [cuenta.id]);
+    const [ops] = await query(
+      `SELECT fecha, monto, tipo, nota FROM movimientos_ahorro WHERE cuenta_id = ? AND NOT (tipo = 'rendimiento' AND nota = 'Diferencia al corregir el saldo')`,
+      [cuenta.id]
+    );
+    const deltas = ops.map((m) => ({
+      fecha: String(m.fecha).slice(0, 10),
+      delta: m.tipo === 'retiro' ? -Math.abs(Number(m.monto)) : Number(m.monto)
+    }));
+    problemas.push(...conciliarPuntos(cuenta.nombre_mostrar || cuenta.nombre, puntos.map((p) => ({
+      fecha: String(p.fecha).slice(0, 10), saldo: Number(p.saldo), origen: 'captura', cuenta_id: Number(cuenta.id)
+    })), deltas).filter((p) => enRango(p.fecha, desde, hasta)));
+  }
+}
+
+async function integridad({ problemas, movimientos, nombreCuenta, desde, hasta }) {
+  const query = await consulta();
+  const [cuentas] = await query('SELECT id FROM cuentas');
+  const ids = new Set(cuentas.map((c) => Number(c.id)));
+  const hoy = fechaHoySantiago();
+  const limite = sumarDias(hoy, 370);
+  for (const m of movimientos) {
+    if (!enRango(m.fecha, desde, hasta)) continue;
+    if (!ids.has(m.cuenta_id)) {
+      problemas.push(problemaBase({
+        tipo: 'integridad', movimiento_id: m.id, fecha: m.fecha, monto: m.monto, origen: origenDe(m), archivo: m.importado_de || null,
+        mensaje: `Movimiento ${m.id} (${m.descripcion}) no tiene una cuenta que exista`,
+        que_no_cuadra: 'Movimiento sin cuenta', por_que: 'cuenta_id no está en cuentas', accion_sugerida: 'Asignarle una cuenta'
+      }));
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(m.fecha) || m.fecha < '2000-01-01' || m.fecha > limite) {
+      problemas.push(problemaBase({
+        tipo: 'integridad', cuenta: nombreCuenta.get(m.cuenta_id) ?? null, cuenta_id: m.cuenta_id, movimiento_id: m.id, fecha: m.fecha, monto: m.monto, origen: origenDe(m),
+        mensaje: `Movimiento ${m.id} tiene fecha fuera de rango (${m.fecha})`,
+        que_no_cuadra: 'Fecha fuera de rango', por_que: 'Es anterior a 2000 o más de un año hacia adelante', accion_sugerida: 'Corregir la fecha'
+      }));
+    }
+  }
+  const [sueltos] = await query(
+    `SELECT id, cuenta_id, fecha, monto, descripcion FROM movimientos WHERE estado_calce = 'pendiente' OR (traspaso_id IS NOT NULL AND traspaso_id IN (
+       SELECT traspaso_id FROM movimientos WHERE traspaso_id IS NOT NULL GROUP BY traspaso_id HAVING COUNT(*) <> 2))`
+  );
+  for (const m of sueltos) {
+    if (!enRango(m.fecha, desde, hasta)) continue;
+    problemas.push(problemaBase({
+      tipo: 'traspaso', cuenta: nombreCuenta.get(Number(m.cuenta_id)) ?? null, cuenta_id: Number(m.cuenta_id), fecha: String(m.fecha).slice(0, 10),
+      monto: Number(m.monto), movimiento_id: Number(m.id), origen: 'manual',
+      mensaje: `Traspaso con un solo lado: ${m.descripcion} ${dinero(m.monto)} del ${fechaCL(m.fecha)}`,
+      que_no_cuadra: 'Falta el otro lado del traspaso', por_que: 'Quedó pendiente de calzar o el par no tiene dos movimientos',
+      accion_sugerida: 'Esperar la otra cartola o confirmarlo en /pendientes'
+    }));
+  }
+}
+
+async function archivosSueltos(problemas) {
+  const query = await consulta();
+  const referenciados = new Set();
+  const registrar = (ruta) => {
+    if (!ruta) return;
+    const texto = String(ruta).replace(/\\/g, '/');
+    referenciados.add(texto);
+    const abs = resolverRuta(texto);
+    if (abs) referenciados.add(path.relative(rutaRaiz(), abs).split(path.sep).join('/'));
+  };
+  const [a] = await query('SELECT ruta_archivo FROM archivos_importados');
+  const [b] = await query('SELECT archivo FROM capturas_ahorro');
+  const [c] = await query('SELECT archivo FROM respaldos_ingreso');
+  const [d] = await query('SELECT archivo FROM saldos_ahorro WHERE archivo IS NOT NULL');
+  const [e] = await query(`SELECT importado_de, archivo_respaldo FROM movimientos WHERE importado_de IS NOT NULL OR (archivo_respaldo IS NOT NULL AND archivo_respaldo <> '')`);
+  for (const f of a) registrar(f.ruta_archivo);
+  for (const f of b) registrar(f.archivo);
+  for (const f of c) registrar(f.archivo);
+  for (const f of d) registrar(f.archivo);
+  for (const f of e) {
+    registrar(f.importado_de);
+    registrar(f.archivo_respaldo);
+  }
+  for (const ruta of referenciados) {
+    const leido = await leerBuffer(ruta);
+    if (!leido.ok) {
+      problemas.push(problemaBase({
+        tipo: 'archivo', archivo: ruta, origen: ruta.includes('finanzas/ahorros') ? 'captura' : 'cartola',
+        mensaje: `Registro sin archivo: ${path.basename(ruta)}`, que_no_cuadra: 'Hay un registro cuyo archivo no está', por_que: leido.causa, accion_sugerida: 'Volver a subir el archivo'
+      }));
+    }
+  }
+  const enDisco = [];
+  await caminar(rutaRaiz(), rutaRaiz(), enDisco);
+  let sueltos = 0;
+  for (const rel of enDisco) {
+    if (referenciados.has(rel)) continue;
+    sueltos += 1;
+    if (sueltos <= 30) {
+      problemas.push(problemaBase({
+        tipo: 'archivo', archivo: rel, origen: rel.includes('finanzas/ahorros') ? 'captura' : 'cartola',
+        mensaje: `Archivo sin registro: ${rel}`, que_no_cuadra: 'El archivo está en el storage y ninguna tabla lo cita',
+        por_que: 'No aparece en cartolas, capturas, respaldos ni saldos', accion_sugerida: 'Revisar si sobra o si falta el registro'
+      }));
+    }
+  }
+  if (sueltos > 30) {
+    problemas.push(problemaBase({
+      tipo: 'archivo', mensaje: `Hay ${sueltos} archivos sin registro. Mostré los primeros 30.`,
+      que_no_cuadra: 'Archivos sin registro', por_que: 'Están en el storage y no en las tablas', accion_sugerida: 'Revisar el storage'
+    }));
+  }
+}
+
+async function caminar(dir, raiz, salida) {
+  let entradas = [];
+  try {
+    entradas = await fs.readdir(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const e of entradas) {
+    if (dir === raiz && (e.name === 'respaldos' || e.name === 'tmp')) continue;
+    const abs = path.join(dir, e.name);
+    if (e.isDirectory()) await caminar(abs, raiz, salida);
+    else if (e.isFile()) salida.push(path.relative(raiz, abs).split(path.sep).join('/'));
+  }
+}
+
+async function anotarHistorial(accion, registroId, antes, despues) {
+  const query = await consulta();
+  await query(
+    `INSERT INTO historial_cambios (creado_ms, accion, tipo, registro_id, antes, despues) VALUES (?, ?, 'sincronizacion', ?, ?, ?)`,
+    [Date.now(), accion, registroId ?? null, antes ? JSON.stringify(antes) : null, despues ? JSON.stringify(despues) : null]
+  );
+}
+
+export async function listarSincronizaciones(limite = 30) {
+  const query = await consulta();
+  const [filas] = await query('SELECT id, fecha, modo, desde_fecha, hasta_fecha, estado, resumen, respaldo, creado FROM sincronizaciones ORDER BY id DESC LIMIT ?', [Math.min(100, Math.max(1, limite))]);
+  return filas.map(publicoLista);
+}
+
+export async function obtenerSincronizacion(id) {
+  const query = await consulta();
+  const [filas] = await query('SELECT * FROM sincronizaciones WHERE id = ?', [id]);
+  if (!filas[0]) return null;
+  return publicoDetalle(filas[0]);
+}
+
+function leerJson(texto, vacio) {
+  try { return texto ? JSON.parse(texto) : vacio; } catch { return vacio; }
+}
+
+function publicoLista(f) {
+  return {
+    id: Number(f.id), fecha: f.fecha, modo: f.modo, desde: f.desde_fecha ?? null, hasta: f.hasta_fecha ?? null,
+    estado: f.estado, resumen: leerJson(f.resumen, {}), respaldo: f.respaldo ?? null
+  };
+}
+
+function publicoDetalle(f) {
+  const detalle = leerJson(f.detalle, { problemas: [], cambios: [] });
+  return { ...publicoLista(f), problemas: detalle.problemas ?? [], cambios: (detalle.cambios ?? []).length };
+}
+
+export async function deshacerSincronizacion(id) {
+  if (corriendo) throw fallo('Hay una sincronización en curso');
+  const query = await consulta();
+  const [filas] = await query('SELECT * FROM sincronizaciones WHERE id = ?', [id]);
+  const f = filas[0];
+  if (!f) throw fallo('No encontré esa sincronización', 404);
+  if (f.estado === 'deshecha') throw fallo('Esa sincronización ya está deshecha');
+  if (f.modo !== 'aplicar' || f.estado !== 'lista') throw fallo('Solo se deshace una sincronización aplicada que terminó');
+  const detalle = leerJson(f.detalle, { cambios: [] });
+  for (const c of [...(detalle.cambios ?? [])].reverse()) {
+    if (c.tipo === 'duplicado') await query('UPDATE movimientos SET duplicado_de = NULL WHERE id = ?', [c.movimiento_id]);
+    else if (c.tipo === 'cuota') await query('UPDATE compras_cuotas SET cuotas_pagadas = ?, terminada = ? WHERE id = ?', [c.antes.cuotas_pagadas, c.antes.terminada ? 1 : 0, c.compra_id]);
+    else if (c.tipo === 'abono') await query('UPDATE abonos SET movimiento_id = NULL WHERE id = ?', [c.abono_id]);
+    else if (c.tipo === 'respaldo') await query('UPDATE respaldos_ingreso SET movimiento_id = NULL WHERE id = ?', [c.respaldo_id]);
+    else if (c.tipo === 'traspaso') {
+      await query(
+        'UPDATE movimientos SET traspaso_id = ?, estado_calce = ?, tipo_movimiento = ?, cuenta_destino_id = ? WHERE id = ?',
+        [c.antes.traspaso_id, c.antes.estado_calce, c.antes.tipo_movimiento, c.antes.cuenta_destino_id, c.movimiento_id]
+      );
+    } else if (c.tipo === 'ahorro_nuevo') await query(`DELETE FROM movimientos_ahorro WHERE id = ? AND nota = 'traspaso'`, [c.ahorro_id]);
+    else if (c.tipo === 'espera') await query(`UPDATE movimientos_en_espera SET estado = 'descartado', motivo = 'Sincronización deshecha' WHERE id = ? AND estado = 'pendiente'`, [c.espera_id]);
+  }
+  await query(`UPDATE sincronizaciones SET estado = 'deshecha' WHERE id = ?`, [id]);
+  return obtenerSincronizacion(id);
+}

@@ -30,6 +30,7 @@ export const COMANDOS = [
   { seccion: 'Finanzas', nombre: 'gastos', ejemplo: '/gastos', descripcion: 'Gastos del mes por categoría y uso de tus tarjetas de crédito' },
   { seccion: 'Finanzas', nombre: 'plan', uso: '[config | ingreso <monto> | 50 30 20]', ejemplo: '/plan ingreso 1500000', descripcion: 'Plan de ahorro del mes: cuánto puedes gastar', menu: 2, menuDescripcion: 'Mi plan de ahorro del mes' },
   { seccion: 'Finanzas', nombre: 'ahorros', ejemplo: '/ahorros', descripcion: 'Saldo de tu ahorro en Mercado Pago, la variación del mes y la fecha de la última captura. Manda una foto con el texto «ahorro», «mercado pago» o «mp» (ejemplo: «ahorro mp») y la confirmo con botones' },
+  { seccion: 'Finanzas', nombre: 'sincronizar', alias: ['sync'], ejemplo: '/sincronizar', descripcion: 'Vuelve a leer cartolas, capturas y respaldos y dice qué no cuadra. Pregunta si solo revisar o también aplicar lo seguro (ejemplo: /sync)' },
   { seccion: 'Finanzas', nombre: 'deudas', ejemplo: '/deudas', descripcion: 'Solo lo que te deben (préstamos). Lo que tú debes está en /cuotas' },
   { seccion: 'Finanzas', nombre: 'pago', uso: '<persona> <monto>', ejemplo: '/pago Pedro 20 mil', descripcion: 'Registrar el pago de una deuda' },
 
@@ -86,7 +87,8 @@ export const EJEMPLOS = [
   { titulo: 'Gasto fijo', frase: 'gasto fijo: 24 mil en telefonía, lo pago a Vivian' },
   { titulo: 'Revisar estados de cuenta', frase: 'estado de cuenta de la 8263, o «historial de la tarjeta de Valeska»' },
   { titulo: 'Cartolas (en el mismo mensaje o justo antes)', frase: 'son de la tarjeta 8263, o «cartola de la crédito de Valeska»' },
-  { titulo: 'Captura de Mercado Pago', frase: 'ahorro mp' }
+  { titulo: 'Captura de Mercado Pago', frase: 'ahorro mp' },
+  { titulo: 'Sincronizar', frase: '/sincronizar' }
 ];
 
 const LIMITE_MENSAJE = 3500;

@@ -921,3 +921,50 @@ class AhorrosVista {
         capturas: _lista(j['capturas']).map(CapturaAhorro.fromJson).toList(),
       );
 }
+
+class ProblemaSync {
+  const ProblemaSync({required this.mensaje, this.cuenta, this.estado, this.tipo, this.movimientoId, this.archivo});
+  final String mensaje;
+  final String? cuenta;
+  final String? estado;
+  final String? tipo;
+  final int? movimientoId;
+  final String? archivo;
+  factory ProblemaSync.fromJson(Map<String, dynamic> j) => ProblemaSync(
+        mensaje: _txt(j['mensaje']) ?? '',
+        cuenta: _txt(j['cuenta']),
+        estado: _txt(j['estado']),
+        tipo: _txt(j['tipo']),
+        movimientoId: j['movimiento_id'] == null ? null : _int(j['movimiento_id']),
+        archivo: _txt(j['archivo']),
+      );
+}
+
+class Sincronizacion {
+  const Sincronizacion({
+    required this.id, required this.fecha, required this.modo, required this.estado, this.desde, this.hasta,
+    this.resumen = const {}, this.problemas = const [],
+  });
+  final int id;
+  final String fecha;
+  final String modo;
+  final String estado;
+  final String? desde;
+  final String? hasta;
+  final Map<String, dynamic> resumen;
+  final List<ProblemaSync> problemas;
+
+  bool get enCurso => estado == 'en_curso';
+  int get abiertas => problemas.where((p) => p.estado != 'aplicado').length;
+
+  factory Sincronizacion.fromJson(Map<String, dynamic> j) => Sincronizacion(
+        id: _int(j['id']),
+        fecha: _txt(j['fecha']) ?? '',
+        modo: _txt(j['modo']) ?? 'revisar',
+        estado: _txt(j['estado']) ?? '',
+        desde: _txt(j['desde']),
+        hasta: _txt(j['hasta']),
+        resumen: j['resumen'] is Map ? Map<String, dynamic>.from(j['resumen'] as Map) : const {},
+        problemas: _lista(j['problemas']).map(ProblemaSync.fromJson).toList(),
+      );
+}
