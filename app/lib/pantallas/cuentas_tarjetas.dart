@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/api_error.dart';
 import '../api/modelos.dart';
 import '../estado/proveedores.dart';
+import '../ui/shell.dart';
 import '../ui/widgets.dart';
 
 /// Cuentas y tarjetas, en dos pestañas: Manual (las creaste tú) y Automático (las creó una cartola). Cada tarjeta va bajo su cuenta y las que no tienen
@@ -19,8 +20,9 @@ class PantallaCuentasTarjetas extends ConsumerWidget {
     return DefaultTabController(
       length: 2,
       child: Scaffold(
-        appBar: AppBar(
-          title: const Text('Cuentas y tarjetas'),
+        appBar: appBarSeccion(
+          context,
+          'Cuentas y tarjetas',
           bottom: const TabBar(tabs: [Tab(text: 'Manual'), Tab(text: 'Automático')]),
         ),
         floatingActionButton: FloatingActionButton.extended(

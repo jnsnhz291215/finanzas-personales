@@ -8,6 +8,7 @@ import '../api/repositorio.dart';
 import '../estado/proveedores.dart';
 import '../formato.dart';
 import '../tema.dart';
+import '../ui/shell.dart';
 import '../ui/widgets.dart';
 import 'movimiento_form.dart';
 
@@ -107,7 +108,7 @@ class _EstadoMovimientos extends ConsumerState<PantallaMovimientos> {
     );
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Movimientos')),
+      appBar: appBarSeccion(context, 'Movimientos'),
       floatingActionButton: FloatingActionButton.extended(onPressed: _nuevo, icon: const FaIcon(FontAwesomeIcons.plus, size: 16), label: const Text('Nuevo')),
       body: ContenidoCentrado(
         child: Column(children: [

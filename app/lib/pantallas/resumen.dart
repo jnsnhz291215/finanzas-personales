@@ -6,6 +6,7 @@ import '../api/modelos.dart';
 import '../estado/proveedores.dart';
 import '../formato.dart';
 import '../tema.dart';
+import '../ui/shell.dart';
 import '../ui/widgets.dart';
 
 class PantallaResumen extends ConsumerWidget {
@@ -38,7 +39,7 @@ class PantallaResumen extends ConsumerWidget {
     final resumen = ref.watch(resumenProvider);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Resumen')),
+      appBar: appBarSeccion(context, 'Resumen'),
       body: ContenidoCentrado(
         child: Column(children: [
           // Selector de mes

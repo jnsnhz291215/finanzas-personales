@@ -5,6 +5,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import '../config.dart';
 import '../estado/proveedores.dart';
+import '../ui/shell.dart';
 import '../ui/widgets.dart';
 import 'borrado_total.dart';
 
@@ -35,7 +36,7 @@ class PantallaAjustes extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final version = ref.watch(_versionProvider);
     return Scaffold(
-      appBar: AppBar(title: const Text('Ajustes')),
+      appBar: appBarSeccion(context, 'Ajustes'),
       body: ContenidoCentrado(
         child: ListView(padding: const EdgeInsets.all(16), children: [
           Card(

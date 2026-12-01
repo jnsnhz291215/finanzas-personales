@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/modelos.dart';
 import '../estado/proveedores.dart';
 import '../formato.dart';
+import '../ui/shell.dart';
 import '../ui/widgets.dart';
 
 /// Compras en cuotas: con el nombre mostrado, agrupadas por grupo y por titular, con progreso N/total y totales.
@@ -15,7 +16,7 @@ class PantallaCuotas extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final cuotas = ref.watch(cuotasProvider);
     return Scaffold(
-      appBar: AppBar(title: const Text('Cuotas')),
+      appBar: appBarSeccion(context, 'Cuotas'),
       body: ContenidoCentrado(
         child: cuotas.when(
           loading: () => const CargandoVista(),

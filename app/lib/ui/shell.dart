@@ -2,8 +2,8 @@ import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// A partir de este ancho la navegación pasa de la barra de abajo (celular) a un rail a la izquierda (escritorio y tablet).
-const double anchoParaRail = 720;
+/// Desde este ancho la navegación es una barra superior con las secciones; por debajo (celular y tablet), un AppBar con menú y un Drawer.
+const double anchoEscritorio = 900;
 
 class _Destino {
   const _Destino(this.icono, this.etiqueta);
@@ -11,6 +11,7 @@ class _Destino {
   final String etiqueta;
 }
 
+/// En el mismo orden que las ramas de router.dart. Ajustes (la última) va aparte: a la derecha en la barra y separada al final del Drawer.
 const _destinos = [
   _Destino(FontAwesomeIcons.chartPie, 'Resumen'),
   _Destino(FontAwesomeIcons.receipt, 'Movimientos'),
@@ -20,7 +21,29 @@ const _destinos = [
   _Destino(FontAwesomeIcons.gear, 'Ajustes'),
 ];
 
-/// Contenedor de las pantallas principales: barra de navegación abajo en celular y navigation rail a la izquierda en pantallas anchas.
+// Las mismas llaves en los dos diseños: al cambiar el ancho de la ventana el contenido (y el estado de cada pantalla) se reubica sin reconstruirse
+final _claveScaffold = GlobalKey<ScaffoldState>();
+final _claveCuerpo = GlobalKey();
+
+/// El AppBar de cada sección: en celular y tablet lleva el botón que abre el menú; en escritorio la navegación está en la barra superior.
+AppBar appBarSeccion(BuildContext context, String titulo, {PreferredSizeWidget? bottom, List<Widget>? actions}) {
+  final angosto = MediaQuery.sizeOf(context).width < anchoEscritorio;
+  return AppBar(
+    title: Text(titulo),
+    automaticallyImplyLeading: false,
+    leading: angosto
+        ? IconButton(
+            tooltip: 'Menú',
+            icon: const FaIcon(FontAwesomeIcons.bars, size: 18),
+            onPressed: () => _claveScaffold.currentState?.openDrawer(),
+          )
+        : null,
+    bottom: bottom,
+    actions: actions,
+  );
+}
+
+/// Contenedor de las pantallas principales: barra superior en escritorio y Drawer en celular y tablet.
 class ShellApp extends StatelessWidget {
   const ShellApp({super.key, required this.shell});
 
@@ -30,32 +53,82 @@ class ShellApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ancho = MediaQuery.sizeOf(context).width;
-    if (ancho >= anchoParaRail) {
-      return Scaffold(
-        body: Row(children: [
-          NavigationRail(
-            selectedIndex: shell.currentIndex,
-            onDestinationSelected: _ir,
-            labelType: NavigationRailLabelType.all,
-            destinations: [
-              for (final d in _destinos)
-                NavigationRailDestination(icon: FaIcon(d.icono, size: 20), label: Text(d.etiqueta)),
-            ],
-          ),
-          const VerticalDivider(width: 1),
-          Expanded(child: shell),
-        ]),
-      );
-    }
+    final escritorio = MediaQuery.sizeOf(context).width >= anchoEscritorio;
+    final cuerpo = KeyedSubtree(key: _claveCuerpo, child: shell);
+    final ultimo = _destinos.length - 1;
+
     return Scaffold(
-      body: shell,
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: shell.currentIndex,
-        onDestinationSelected: _ir,
-        destinations: [
-          for (final d in _destinos) NavigationDestination(icon: FaIcon(d.icono, size: 20), label: d.etiqueta),
-        ],
+      key: _claveScaffold,
+      drawer: escritorio
+          ? null
+          : NavigationDrawer(
+              selectedIndex: shell.currentIndex,
+              onDestinationSelected: (i) {
+                Navigator.of(context).pop();
+                _ir(i);
+              },
+              children: [
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(28, 20, 16, 12),
+                  child: Text('Finanzas', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+                ),
+                for (final d in _destinos.take(ultimo))
+                  NavigationDrawerDestination(icon: FaIcon(d.icono, size: 18), label: Text(d.etiqueta)),
+                const Padding(padding: EdgeInsets.fromLTRB(28, 8, 28, 8), child: Divider(height: 1)),
+                NavigationDrawerDestination(icon: FaIcon(_destinos[ultimo].icono, size: 18), label: Text(_destinos[ultimo].etiqueta)),
+              ],
+            ),
+      body: escritorio
+          ? Column(children: [
+              _BarraSuperior(actual: shell.currentIndex, alElegir: _ir),
+              Expanded(child: cuerpo),
+            ])
+          : cuerpo,
+    );
+  }
+}
+
+class _BarraSuperior extends StatelessWidget {
+  const _BarraSuperior({required this.actual, required this.alElegir});
+
+  final int actual;
+  final ValueChanged<int> alElegir;
+
+  Widget _boton(BuildContext context, int i) {
+    final d = _destinos[i];
+    final activo = i == actual;
+    final icono = FaIcon(d.icono, size: 15);
+    final texto = Text(d.etiqueta);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: activo
+          ? FilledButton.tonalIcon(onPressed: () => alElegir(i), icon: icono, label: texto)
+          : TextButton.icon(onPressed: () => alElegir(i), icon: icono, label: texto),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final esquema = Theme.of(context).colorScheme;
+    final ultimo = _destinos.length - 1;
+    return Material(
+      color: esquema.surface,
+      elevation: 1,
+      child: SafeArea(
+        bottom: false,
+        child: SizedBox(
+          height: 56,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(children: [
+              Text('Finanzas', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+              const SizedBox(width: 24),
+              for (var i = 0; i < ultimo; i++) _boton(context, i),
+              const Spacer(),
+              _boton(context, ultimo),
+            ]),
+          ),
+        ),
       ),
     );
   }

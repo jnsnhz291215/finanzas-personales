@@ -8,6 +8,7 @@ import '../api/modelos.dart';
 import '../estado/proveedores.dart';
 import '../formato.dart';
 import '../tema.dart';
+import '../ui/shell.dart';
 import '../ui/widgets.dart';
 
 /// Primero lo que te deben y después lo que debes (con abonos y un botón para registrar un abono).
@@ -18,7 +19,7 @@ class PantallaDeudas extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final deudas = ref.watch(deudasProvider);
     return Scaffold(
-      appBar: AppBar(title: const Text('Deudas')),
+      appBar: appBarSeccion(context, 'Deudas'),
       body: ContenidoCentrado(
         child: deudas.when(
           loading: () => const CargandoVista(),
