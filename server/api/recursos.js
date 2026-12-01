@@ -1,0 +1,383 @@
+/**
+ * Recursos de /api/v1 (todos exigen token). Reutilizan las mismas funciones de dominio que el bot de Telegram:
+ *   resumen      resumenMes.js (totales) + gestion.js (gastos por categoría y tarjetas) + planAhorro.js (plan)
+ *   movimientos  movimientosDominio.js (alta), registros.js (eliminar, con historial) y gestion.js (reglas de categoría)
+ *   cuotas       cuotas.js + telegram/cuotas.js (detalle, nombre mostrado y grupos)
+ *   deudas       deudas.js (lo que te deben) + deudasLibres.js (lo que debes, con abonos)
+ *   categorias   gestion.js
+ * Nada de esto pasa por Gemini. Los datos sensibles salen enmascarados (ver mascara.js).
+ */
+
+import express from 'express';
+import { ruta, errorDeSolicitud } from './errores.js';
+import { enmascararTexto, cuentaPublica } from './mascara.js';
+import { fechaHoySantiago } from '../telegram/fechas.js';
+import { totalesDelMes, rangoDelMes } from '../resumenMes.js';
+import { gastosDelMes, listarCategorias, categoriaPorReglas } from '../gestion.js';
+import { obtenerPlan } from '../planAhorro.js';
+import { insertarMovimiento } from '../movimientosDominio.js';
+import { eliminarRegistro } from '../registros.js';
+import { resolverTipos, requiereDestino } from '../tiposMovimiento.js';
+import { listarCompras, pagosRealesPorCompra, listarGrupos } from '../cuotas.js';
+import { detalleCompra, nombreDeCompra } from '../telegram/cuotas.js';
+import { resumenDeudas } from '../deudas.js';
+import { listarDeudas, obtenerDeuda, listarAbonos, registrarAbono } from '../deudasLibres.js';
+
+async function consulta() {
+  return (await import('../db.js')).query;
+}
+
+const FECHA = /^\d{4}-\d{2}-\d{2}$/;
+const MES = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+function fechaValida(texto) {
+  if (!FECHA.test(String(texto ?? ''))) return false;
+  const [a, m, d] = texto.split('-').map(Number);
+  const f = new Date(Date.UTC(a, m - 1, d));
+  return f.getUTCFullYear() === a && f.getUTCMonth() === m - 1 && f.getUTCDate() === d;
+}
+
+/** Un entero positivo de un parámetro de ruta o de consulta; si no, un error de solicitud claro */
+function enteroPositivo(valor, paso, nombre) {
+  const n = Number(valor);
+  if (!Number.isInteger(n) || n <= 0) throw errorDeSolicitud(paso, `${nombre} debe ser un número entero positivo`);
+  return n;
+}
+
+// ---------------------------------------------------------------------------
+// Movimientos
+// ---------------------------------------------------------------------------
+
+const SELECT_MOVIMIENTO = `
+  SELECT m.id, m.fecha, m.descripcion, m.monto, m.tipo, m.tipo_movimiento, m.es_prestamo, m.persona_prestamo,
+         m.compra_cuota_id, m.numero_cuota,
+         CASE WHEN m.archivo_respaldo IS NULL OR m.archivo_respaldo = '' THEN 0 ELSE 1 END AS tiene_comprobante,
+         m.categoria_id, cat.nombre AS categoria_nombre,
+         c.id AS cuenta_id, c.nombre AS cuenta_nombre, c.tipo AS cuenta_tipo, c.banco AS cuenta_banco, c.titular AS cuenta_titular, c.ultimos4 AS cuenta_ultimos4,
+         cd.id AS destino_id, cd.nombre AS destino_nombre, cd.tipo AS destino_tipo, cd.banco AS destino_banco, cd.titular AS destino_titular, cd.ultimos4 AS destino_ultimos4
+  FROM movimientos m
+  LEFT JOIN cuentas c ON m.cuenta_id = c.id
+  LEFT JOIN cuentas cd ON m.cuenta_destino_id = cd.id
+  LEFT JOIN categorias cat ON m.categoria_id = cat.id`;
+
+/** Un movimiento como lo entrega la API: sin rutas de archivos, con las tarjetas solo por sus últimos 4 dígitos y con el RUT enmascarado */
+export function movimientoPublico(f) {
+  return {
+    id: Number(f.id),
+    fecha: String(f.fecha).slice(0, 10),
+    descripcion: enmascararTexto(f.descripcion),
+    monto: Number(f.monto),
+    tipo: f.tipo,
+    tipo_movimiento: f.tipo_movimiento,
+    categoria: f.categoria_id ? { id: Number(f.categoria_id), nombre: f.categoria_nombre } : null,
+    cuenta: f.cuenta_id ? cuentaPublica({ id: f.cuenta_id, nombre: f.cuenta_nombre, tipo: f.cuenta_tipo, banco: f.cuenta_banco, titular: f.cuenta_titular, ultimos4: f.cuenta_ultimos4 }) : null,
+    cuenta_destino: f.destino_id ? cuentaPublica({ id: f.destino_id, nombre: f.destino_nombre, tipo: f.destino_tipo, banco: f.destino_banco, titular: f.destino_titular, ultimos4: f.destino_ultimos4 }) : null,
+    es_prestamo: Number(f.es_prestamo) === 1,
+    persona_prestamo: enmascararTexto(f.persona_prestamo ?? null),
+    compra_cuota_id: f.compra_cuota_id ? Number(f.compra_cuota_id) : null,
+    numero_cuota: f.numero_cuota ? Number(f.numero_cuota) : null,
+    tiene_comprobante: Number(f.tiene_comprobante) === 1
+  };
+}
+
+async function movimientoPorId(id) {
+  const query = await consulta();
+  const [filas] = await query(`${SELECT_MOVIMIENTO} WHERE m.id = ?`, [id]);
+  return filas[0] ? movimientoPublico(filas[0]) : null;
+}
+
+function rutasMovimientos() {
+  const router = express.Router();
+
+  router.get('/', ruta(async (req, res) => {
+    const q = req.query;
+    const condiciones = [];
+    const params = [];
+    for (const [campo, columna] of [['desde', '>='], ['hasta', '<=']]) {
+      if (q[campo] === undefined) continue;
+      if (!fechaValida(q[campo])) throw errorDeSolicitud('movimientos', `${campo} debe ser una fecha AAAA-MM-DD válida`);
+      condiciones.push(`m.fecha ${columna} ?`);
+      params.push(q[campo]);
+    }
+    if (q.categoria_id !== undefined) {
+      if (q.categoria_id === 'ninguna') condiciones.push('m.categoria_id IS NULL');
+      else {
+        condiciones.push('m.categoria_id = ?');
+        params.push(enteroPositivo(q.categoria_id, 'movimientos', 'categoria_id'));
+      }
+    }
+    if (q.cuenta_id !== undefined) {
+      const id = enteroPositivo(q.cuenta_id, 'movimientos', 'cuenta_id');
+      condiciones.push('(m.cuenta_id = ? OR m.cuenta_destino_id = ?)');
+      params.push(id, id);
+    }
+    if (q.tipo !== undefined) {
+      if (!['cargo', 'abono'].includes(q.tipo)) throw errorDeSolicitud('movimientos', 'tipo debe ser cargo o abono');
+      condiciones.push('m.tipo = ?');
+      params.push(q.tipo);
+    }
+    if (q.tipo_movimiento !== undefined) {
+      condiciones.push('m.tipo_movimiento = ?');
+      params.push(String(q.tipo_movimiento).slice(0, 40));
+    }
+    if (q.q !== undefined && String(q.q).trim()) {
+      condiciones.push('LOWER(m.descripcion) LIKE ?');
+      params.push(`%${String(q.q).trim().toLowerCase().slice(0, 80)}%`);
+    }
+    const pagina = q.pagina === undefined ? 1 : enteroPositivo(q.pagina, 'movimientos', 'pagina');
+    const porPagina = q.por_pagina === undefined ? 25 : Math.min(100, enteroPositivo(q.por_pagina, 'movimientos', 'por_pagina'));
+    const donde = condiciones.length > 0 ? `WHERE ${condiciones.join(' AND ')}` : '';
+
+    const query = await consulta();
+    const [conteo] = await query(`SELECT COUNT(*) AS n FROM movimientos m ${donde}`, params);
+    const total = Number(conteo[0]?.n ?? 0);
+    const [filas] = await query(
+      `${SELECT_MOVIMIENTO} ${donde} ORDER BY m.fecha DESC, m.id DESC LIMIT ${porPagina} OFFSET ${(pagina - 1) * porPagina}`,
+      params
+    );
+    res.json({ pagina, por_pagina: porPagina, total, paginas: Math.ceil(total / porPagina), movimientos: filas.map(movimientoPublico) });
+  }));
+
+  router.get('/:id', ruta(async (req, res) => {
+    const id = enteroPositivo(req.params.id, 'movimientos', 'id');
+    const m = await movimientoPorId(id);
+    if (!m) throw errorDeSolicitud('movimientos', 'Ese movimiento no existe', 404);
+    res.json({ movimiento: m });
+  }));
+
+  // Alta: los mismos pasos que el bot al pulsar Guardar (tipos, cuenta destino, categoría por reglas)
+  router.post('/', ruta(async (req, res) => {
+    const b = req.body ?? {};
+    const monto = Math.round(Number(b.monto));
+    if (!Number.isFinite(monto) || monto <= 0 || monto > 1e12) throw errorDeSolicitud('movimientos', 'monto debe ser un número mayor que 0');
+    const descripcion = String(b.descripcion ?? '').replace(/\s+/g, ' ').trim();
+    if (!descripcion || descripcion.length > 255) throw errorDeSolicitud('movimientos', 'descripcion es obligatoria (hasta 255 caracteres)');
+    const fecha = b.fecha === undefined ? fechaHoySantiago() : b.fecha;
+    if (!fechaValida(fecha)) throw errorDeSolicitud('movimientos', 'fecha debe ser AAAA-MM-DD');
+    if (b.tipo !== undefined && !['cargo', 'abono'].includes(b.tipo)) throw errorDeSolicitud('movimientos', 'tipo debe ser cargo o abono');
+
+    const query = await consulta();
+    const cuentaId = enteroPositivo(b.cuenta_id, 'movimientos', 'cuenta_id');
+    const [cuentas] = await query('SELECT id FROM cuentas WHERE id = ? AND activa = 1', [cuentaId]);
+    if (cuentas.length === 0) throw errorDeSolicitud('movimientos', 'La cuenta no existe o no está activa', 404);
+
+    const { tipo, tipo_movimiento: tipoMovimiento } = resolverTipos({ tipo: b.tipo, tipo_movimiento: b.tipo_movimiento });
+    let cuentaDestinoId = null;
+    if (requiereDestino(tipoMovimiento)) {
+      cuentaDestinoId = enteroPositivo(b.cuenta_destino_id, 'movimientos', 'cuenta_destino_id (este tipo de movimiento la exige)');
+      if (cuentaDestinoId === cuentaId) throw errorDeSolicitud('movimientos', 'La cuenta destino debe ser distinta de la cuenta origen');
+      const [destino] = await query('SELECT id FROM cuentas WHERE id = ? AND activa = 1', [cuentaDestinoId]);
+      if (destino.length === 0) throw errorDeSolicitud('movimientos', 'La cuenta destino no existe o no está activa', 404);
+    }
+
+    // Categoría: la que se indique o, si no, las reglas de autocategorización (las mismas del bot)
+    let categoriaId = null;
+    if (b.categoria_id !== undefined && b.categoria_id !== null) {
+      categoriaId = enteroPositivo(b.categoria_id, 'movimientos', 'categoria_id');
+      const [cat] = await query('SELECT id FROM categorias WHERE id = ?', [categoriaId]);
+      if (cat.length === 0) throw errorDeSolicitud('movimientos', 'La categoría no existe', 404);
+    } else {
+      categoriaId = (await categoriaPorReglas(descripcion))?.id ?? null;
+    }
+
+    const id = await insertarMovimiento({
+      cuenta_id: cuentaId, cuenta_destino_id: cuentaDestinoId, fecha, descripcion, monto, tipo, tipo_movimiento: tipoMovimiento, categoria_id: categoriaId
+    });
+    res.status(201).json({ movimiento: await movimientoPorId(Number(id)) });
+  }));
+
+  // Eliminar: con el mismo historial que el bot (queda deshacible 24 horas) y reajustando el contador si era el pago de una cuota
+  router.delete('/:id', ruta(async (req, res) => {
+    const id = enteroPositivo(req.params.id, 'movimientos', 'id');
+    const r = await eliminarRegistro('movimiento', id, req.sesion.chatId);
+    if (!r.ok) throw errorDeSolicitud('movimientos', r.error, 404);
+    res.json({ ok: true, eliminado: id, historial_id: r.historialId });
+  }));
+
+  return router;
+}
+
+// ---------------------------------------------------------------------------
+// Resumen
+// ---------------------------------------------------------------------------
+
+function rutasResumen() {
+  const router = express.Router();
+  router.get('/', ruta(async (req, res) => {
+    const hoy = fechaHoySantiago();
+    const mesTexto = req.query.mes === undefined ? hoy.slice(0, 7) : String(req.query.mes);
+    if (!MES.test(mesTexto)) throw errorDeSolicitud('resumen', 'mes debe tener la forma AAAA-MM');
+    const [anio, mes] = mesTexto.split('-').map(Number);
+    const esActual = mesTexto === hoy.slice(0, 7);
+
+    const totales = await totalesDelMes(anio, mes);
+    const gastos = await gastosDelMes(`${mesTexto}-01`);
+    // El plan de ahorro del mes (el mismo del bot); si no está configurado, va null
+    let plan = null;
+    try {
+      plan = (await obtenerPlan(esActual ? hoy : rangoDelMes(anio, mes).hasta)).resumen ?? null;
+    } catch {
+      plan = null;
+    }
+    res.json({
+      mes: mesTexto,
+      ingresos: totales.ingresos,
+      gastos: totales.gastos,
+      saldo: totales.saldo,
+      gastos_por_categoria: gastos.categorias.map(c => ({ categoria: c.categoria, total: c.total })),
+      tarjetas: gastos.tarjetas.map(t => ({ id: t.id, nombre: enmascararTexto(t.nombre), ultimos4: t.ultimos4 ?? null, usado: t.usado, cupo: t.cupo, disponible: t.disponible, porcentaje: t.porcentaje })),
+      plan
+    });
+  }));
+  return router;
+}
+
+// ---------------------------------------------------------------------------
+// Categorías
+// ---------------------------------------------------------------------------
+
+function rutasCategorias() {
+  const router = express.Router();
+  router.get('/', ruta(async (_req, res) => {
+    const categorias = await listarCategorias();
+    res.json({ categorias: categorias.map(c => ({ id: Number(c.id), nombre: c.nombre })) });
+  }));
+  return router;
+}
+
+// ---------------------------------------------------------------------------
+// Cuotas
+// ---------------------------------------------------------------------------
+
+function rutasCuotas() {
+  const router = express.Router();
+  router.get('/', ruta(async (_req, res) => {
+    const compras = await listarCompras({ incluirTerminadas: true });
+    const pagos = await pagosRealesPorCompra();
+    const grupos = await listarGrupos();
+
+    const detalles = compras.map(c => detalleCompra(c, pagos));
+    const publicas = detalles.map(d => ({
+      id: Number(d.compra.id),
+      nombre: nombreDeCompra(d.compra),
+      nombre_real: d.compra.alias,
+      nombre_mostrar: d.compra.nombre_mostrar ?? null,
+      acreedor: enmascararTexto(d.compra.acreedor),
+      monto_cuota: d.cuota,
+      total_cuotas: d.total,
+      cuotas_pagadas: d.pagadas,
+      cuotas_restantes: d.quedan,
+      pagado: d.pagado,
+      se_debe: d.debe,
+      terminada: d.terminada,
+      grupo_id: d.compra.grupo_id ?? null,
+      fecha_inicio: d.compra.fecha_inicio ? String(d.compra.fecha_inicio).slice(0, 10) : null,
+      dia_pago: d.compra.dia_pago ?? null
+    }));
+
+    const gruposPublicos = grupos.map(g => {
+      const items = publicas.filter(c => c.grupo_id === g.id);
+      return {
+        id: g.id,
+        nombre: g.nombre,
+        acreedor: enmascararTexto(g.acreedor),
+        cuota_mensual: items.filter(c => !c.terminada).reduce((s, c) => s + c.monto_cuota, 0),
+        pagado: items.reduce((s, c) => s + c.pagado, 0),
+        se_debe: items.reduce((s, c) => s + c.se_debe, 0),
+        compras: items.map(c => c.id)
+      };
+    }).filter(g => g.compras.length > 0);
+
+    const porTitular = new Map();
+    for (const c of publicas) {
+      const t = porTitular.get(c.acreedor) ?? { titular: c.acreedor, pagado: 0, se_debe: 0 };
+      t.pagado += c.pagado;
+      t.se_debe += c.se_debe;
+      porTitular.set(c.acreedor, t);
+    }
+    res.json({
+      compras: publicas,
+      grupos: gruposPublicos,
+      titulares: [...porTitular.values()],
+      total: { pagado: publicas.reduce((s, c) => s + c.pagado, 0), se_debe: publicas.reduce((s, c) => s + c.se_debe, 0) }
+    });
+  }));
+  return router;
+}
+
+// ---------------------------------------------------------------------------
+// Deudas
+// ---------------------------------------------------------------------------
+
+const deudaPublica = (d) => ({
+  tipo: 'deuda_libre',
+  id: d.id,
+  persona: enmascararTexto(d.acreedor),
+  descripcion: enmascararTexto(d.descripcion ?? null),
+  monto_total: d.monto_total,
+  abonado: d.abonado,
+  pendiente: d.pendiente,
+  ultimo_abono: d.ultimoAbono,
+  fecha_inicio: d.fecha_inicio ? String(d.fecha_inicio).slice(0, 10) : null,
+  activa: d.activa
+});
+
+function rutasDeudas() {
+  const router = express.Router();
+
+  // Primero lo que te deben (préstamos que hiciste) y después lo que debes (deudas con abonos libres y saldos a favor de otros)
+  router.get('/', ruta(async (_req, res) => {
+    const resumen = (await resumenDeudas()).filter(r => Math.abs(r.saldo) > 0.5);
+    const teDeben = resumen.filter(r => r.saldo > 0).sort((a, b) => b.saldo - a.saldo)
+      .map(r => ({ tipo: 'prestamo', persona: enmascararTexto(r.persona), saldo: r.saldo, prestado: r.movimientos, pagado: r.pagos }));
+    const prestamosQueDebes = resumen.filter(r => r.saldo < 0)
+      .map(r => ({ tipo: 'prestamo', persona: enmascararTexto(r.persona), saldo: Math.abs(r.saldo) }));
+    const libres = (await listarDeudas()).map(deudaPublica);
+    res.json({
+      te_deben: teDeben,
+      debes: [...libres, ...prestamosQueDebes],
+      total_te_deben: teDeben.reduce((s, d) => s + d.saldo, 0),
+      total_debes: libres.reduce((s, d) => s + d.pendiente, 0) + prestamosQueDebes.reduce((s, d) => s + d.saldo, 0)
+    });
+  }));
+
+  router.get('/:id/abonos', ruta(async (req, res) => {
+    const id = enteroPositivo(req.params.id, 'deudas', 'id');
+    const deuda = await obtenerDeuda(id);
+    if (!deuda) throw errorDeSolicitud('deudas', 'Esa deuda no existe', 404);
+    const abonos = await listarAbonos(id);
+    res.json({
+      deuda: deudaPublica(deuda),
+      abonos: abonos.map(a => ({ id: a.id, monto: a.monto, fecha: a.fecha, movimiento_id: a.movimiento_id ? Number(a.movimiento_id) : null, con_comprobante: a.conArchivo }))
+    });
+  }));
+
+  // Abono: la transferencia es el gasto (un movimiento normal) y el abono solo la vincula a la deuda. No crea ningún movimiento.
+  router.post('/:id/abonos', ruta(async (req, res) => {
+    const id = enteroPositivo(req.params.id, 'deudas', 'id');
+    const deuda = await obtenerDeuda(id);
+    if (!deuda) throw errorDeSolicitud('deudas', 'Esa deuda no existe', 404);
+    if (!deuda.activa) throw errorDeSolicitud('deudas', 'Esa deuda está cerrada', 409);
+
+    const b = req.body ?? {};
+    const monto = Math.round(Number(b.monto));
+    if (!Number.isFinite(monto) || monto <= 0 || monto > 1e12) throw errorDeSolicitud('deudas', 'monto debe ser un número mayor que 0');
+    const fecha = b.fecha === undefined ? fechaHoySantiago() : b.fecha;
+    if (!fechaValida(fecha)) throw errorDeSolicitud('deudas', 'fecha debe ser AAAA-MM-DD');
+
+    let movimientoId = null;
+    if (b.movimiento_id !== undefined && b.movimiento_id !== null) {
+      movimientoId = enteroPositivo(b.movimiento_id, 'deudas', 'movimiento_id');
+      const mov = await movimientoPorId(movimientoId);
+      if (!mov) throw errorDeSolicitud('deudas', 'La transferencia (movimiento_id) no existe', 404);
+      if (mov.tipo !== 'cargo') throw errorDeSolicitud('deudas', 'Solo un cargo (la transferencia) puede abonarse a una deuda');
+    }
+    const r = await registrarAbono({ deudaId: id, movimientoId, monto, fecha });
+    if (!r.ok) throw errorDeSolicitud('deudas', r.error, 409);
+    res.status(201).json({ abono: { id: r.id, monto, fecha, movimiento_id: movimientoId }, deuda: deudaPublica(await obtenerDeuda(id)) });
+  }));
+
+  return router;
+}
+
+export { rutasMovimientos, rutasResumen, rutasCategorias, rutasCuotas, rutasDeudas };

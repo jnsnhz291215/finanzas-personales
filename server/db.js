@@ -172,6 +172,25 @@ if (MOTOR_ELEGIDO === 'mariadb') {
     );
   }
 
+  /** Migración idempotente (MariaDB): sesiones de la app (refresh tokens hasheados) para la API /api/v1 */
+  async function migrarSesionesApp(connection) {
+    await connection.query(
+      `CREATE TABLE IF NOT EXISTS sesiones_app (
+        id INT PRIMARY KEY AUTO_INCREMENT,
+        token_hash VARCHAR(64) NOT NULL,
+        dispositivo VARCHAR(100) NOT NULL,
+        ip VARCHAR(64) NULL,
+        chat_id BIGINT NOT NULL,
+        creado_en BIGINT NOT NULL,
+        ultimo_uso BIGINT NOT NULL,
+        expira_en BIGINT NOT NULL,
+        revocada TINYINT NOT NULL DEFAULT 0,
+        UNIQUE KEY uq_sesiones_app_token (token_hash),
+        INDEX idx_sesiones_app_activas (revocada, expira_en)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
+    );
+  }
+
   /** Migración idempotente (MariaDB): mensajes del chat (ids de Telegram de las últimas 48 h, para /limpiar) */
   async function migrarMensajesChat(connection) {
     await connection.query(
@@ -501,6 +520,7 @@ if (MOTOR_ELEGIDO === 'mariadb') {
         await migrarCargosCartola(connection);
         await migrarBotonesTemporales(connection);
         await migrarMensajesChat(connection);
+        await migrarSesionesApp(connection);
         await migrarRegistros(connection);
         await migrarDestinatarios(connection);
         await migrarDatosTransferencia(connection);

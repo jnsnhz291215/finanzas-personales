@@ -284,7 +284,7 @@ export async function gastosDelMes(hoy) {
   const total = categorias.reduce((suma, c) => suma + c.total, 0);
 
   const [cuentas] = await query(
-    "SELECT id, nombre, cupo_total FROM cuentas WHERE tipo = 'tarjeta_credito' AND activa = 1 ORDER BY nombre"
+    "SELECT id, nombre, cupo_total, ultimos4 FROM cuentas WHERE tipo = 'tarjeta_credito' AND activa = 1 ORDER BY nombre"
   );
   const tarjetas = [];
   for (const t of cuentas) {
@@ -301,6 +301,8 @@ export async function gastosDelMes(hoy) {
     const usado = Math.max(0, Number(uso[0].total) - Number(pagos[0].total));
     const cupo = t.cupo_total === null || t.cupo_total === undefined ? null : Number(t.cupo_total);
     tarjetas.push({
+      id: Number(t.id),
+      ultimos4: t.ultimos4 ?? null,
       nombre: t.nombre,
       usado,
       cupo,

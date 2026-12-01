@@ -15,6 +15,7 @@ import { planAhorroRouter, gastosFijosRouter } from './routes/planAhorro.js';
 import { ensureStorageDirs, iniciarLimpiezaTemporales } from './storage.js';
 import { inicializarDB } from './db.js';
 import { iniciarBot, detenerBot } from './telegram/bot.js';
+import { iniciarApi } from './api/servidor.js';
 import { decidirWeb, registrarEscucha } from './web.js';
 import { describirErrorBD } from './motorDB.js';
 
@@ -133,12 +134,14 @@ async function iniciar() {
     await ensureStorageDirs();
     iniciarLimpiezaTemporales();
     const hayWeb = iniciarWeb();
+    // API REST /api/v1 para la app (apagada por defecto; solo con API_HABILITADA=true y solo desde la red local o Tailscale)
+    const hayApi = iniciarApi();
 
     // Iniciar bot de Telegram (si está configurado)
     await iniciarBot();
 
     // Sin web, el bot es lo único que mantiene vivo el proceso
-    if (!hayWeb && !process.env.TELEGRAM_BOT_TOKEN) {
+    if (!hayWeb && !hayApi && !process.env.TELEGRAM_BOT_TOKEN) {
       console.error('✗ No hay nada que ejecutar: la web está deshabilitada y falta TELEGRAM_BOT_TOKEN. Cerrando.');
       process.exit(1);
     }

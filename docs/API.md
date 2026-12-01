@@ -1,0 +1,232 @@
+# API REST `/api/v1`
+
+API JSON para la app (Flutter). Usa las mismas funciones de dominio que el bot de Telegram, que sigue funcionando igual. Nada de esto pasa por Gemini.
+
+## Cómo se enciende
+
+Es un servidor Express aparte de la web antigua y **está apagado por defecto**. Variables (ver `.env.example`):
+
+| Variable | Para qué |
+|---|---|
+| `API_HABILITADA=true` | Enciende la API. Sin ella no hay puerto ni Express. |
+| `API_HOST` / `API_PORT` | Dónde escucha (por defecto `127.0.0.1:3010`). Para usarla desde otro equipo, `0.0.0.0` o la IP del equipo. |
+| `APP_JWT_SECRET` | Secreto de firma de los tokens (mínimo 32 caracteres). **Sin él, toda la API responde 503** y el bot sigue funcionando. |
+| `APP_ORIGENES` | Orígenes de navegador permitidos por CORS (coma). Vacío = ninguno. |
+| `APP_REDES_PERMITIDAS` | Redes (CIDR, coma) desde las que se acepta. Por defecto `192.168.0.0/24`, `100.64.0.0/10` (Tailscale), localhost y el IPv6 de Tailscale. |
+
+## Seguridad
+
+- **Red.** Todo `/api/v1` solo acepta conexiones cuya IP de socket esté en `APP_REDES_PERMITIDAS` (no se confía en `X-Forwarded-For`). Cualquier request con el header `cf-connecting-ip` (el túnel de Cloudflare) se rechaza siempre. Los rechazos quedan en el log (IP enmascarada, sin datos sensibles):
+
+  ```http
+  HTTP/1.1 403
+  { "error": { "paso": "red", "causa": "Solo accesible desde la red local o Tailscale" } }
+  ```
+
+- **Token.** Todas las rutas excepto `/auth/*` y `/salud` exigen `Authorization: Bearer <access_token>`. El access token dura 15 minutos y vale mientras su sesión siga abierta (cerrarla con `/sesiones` en Telegram lo corta de inmediato).
+- **Límite.** `/auth/solicitar-codigo` y `/auth/verificar`: 5 intentos cada 15 minutos por IP (después, `429` con `Retry-After`).
+- **Datos sensibles.** Las tarjetas salen solo con sus últimos 4 dígitos (`ultimos4`); los RUT salen como `12.***.***-9`; los números largos de las descripciones, como `****8263`.
+
+## Errores
+
+Siempre JSON con la forma `{ "error": { "paso", "causa" } }`: `paso` dice qué se estaba haciendo y `causa` por qué falló, en español.
+
+```json
+{ "error": { "paso": "movimientos", "causa": "monto debe ser un número mayor que 0" } }
+```
+
+Estados: `400` solicitud inválida · `401` falta o venció el token / la sesión · `403` red no permitida · `404` no existe · `409` conflicto (por ejemplo, un abono repetido) · `429` demasiados intentos · `503` API sin configurar o Telegram no disponible · `500` error interno (con su causa).
+
+## Login sin contraseña
+
+Se pide un código, llega **solo al chat de Telegram autorizado**, y se canjea por tokens.
+
+### `POST /api/v1/auth/solicitar-codigo`
+
+Genera un código de 6 dígitos (válido 5 minutos, de un solo uso) y lo manda por el bot.
+
+```bash
+curl -X POST http://192.168.0.10:3010/api/v1/auth/solicitar-codigo
+```
+```json
+{ "ok": true, "expira_en_seg": 300, "mensaje": "Te mandé un código de 6 dígitos por Telegram" }
+```
+
+### `POST /api/v1/auth/verificar`
+
+```bash
+curl -X POST http://192.168.0.10:3010/api/v1/auth/verificar \
+  -H 'Content-Type: application/json' -d '{ "codigo": "123456", "dispositivo": "iPhone de Juan" }'
+```
+```json
+{
+  "access_token": "eyJhbGciOiJIUzI1NiIs...",
+  "refresh_token": "u3Qk...",
+  "token_type": "Bearer",
+  "expira_en_seg": 900,
+  "refresh_expira_en_seg": 2592000,
+  "sesion_id": 1
+}
+```
+
+El refresh token (30 días) se guarda **hasheado** en la tabla `sesiones_app`; el servidor nunca lo conserva en claro. Un código incorrecto da `401 { "paso": "codigo", ... }`; tras 5 intentos fallidos con el mismo código, se anula.
+
+### `POST /api/v1/auth/refrescar`
+
+Cambia el refresh token por un access token nuevo **y un refresh token nuevo** (el anterior deja de servir).
+
+```bash
+curl -X POST http://192.168.0.10:3010/api/v1/auth/refrescar \
+  -H 'Content-Type: application/json' -d '{ "refresh_token": "u3Qk..." }'
+```
+```json
+{ "access_token": "eyJ...", "refresh_token": "nuevo...", "token_type": "Bearer", "expira_en_seg": 900, "refresh_expira_en_seg": 2592000 }
+```
+
+### `POST /api/v1/auth/salir`
+
+Cierra la sesión, con el access token (`Authorization`) o con `{ "refresh_token": "..." }`.
+
+```json
+{ "ok": true, "mensaje": "Sesión cerrada" }
+```
+
+Desde Telegram, `/sesiones` lista las sesiones abiertas (dispositivo, IP, último uso) y permite cerrarlas.
+
+## Lectura
+
+### `GET /api/v1/salud`
+
+Sin token. Sirve para comprobar que la API responde.
+
+```json
+{ "ok": true, "version": "v1" }
+```
+
+### `GET /api/v1/resumen?mes=AAAA-MM`
+
+Mes actual si no se indica `mes`. Ingresos y gastos no incluyen pagos de tarjeta ni transferencias propias.
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" "http://192.168.0.10:3010/api/v1/resumen?mes=2026-11"
+```
+```json
+{
+  "mes": "2026-11",
+  "ingresos": 0,
+  "gastos": 12500,
+  "saldo": -12500,
+  "gastos_por_categoria": [{ "categoria": "Sin categoría", "total": 12500 }],
+  "tarjetas": [{ "id": 1, "nombre": "Visa Valeska", "ultimos4": "8263", "usado": 12500, "cupo": null, "disponible": null, "porcentaje": null }],
+  "plan": null
+}
+```
+
+`plan` es el resumen del plan de ahorro del mes (el mismo del bot), o `null` si no está configurado.
+
+### `GET /api/v1/movimientos`
+
+Paginado y con filtros: `desde`, `hasta` (AAAA-MM-DD), `categoria_id` (o `ninguna`), `cuenta_id`, `tipo` (`cargo`|`abono`), `tipo_movimiento`, `q` (texto en la descripción), `pagina` (desde 1) y `por_pagina` (máx. 100, por defecto 25).
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" "http://192.168.0.10:3010/api/v1/movimientos?desde=2026-11-01&hasta=2026-11-30&por_pagina=5"
+```
+```json
+{
+  "pagina": 1, "por_pagina": 5, "total": 1, "paginas": 1,
+  "movimientos": [{
+    "id": 1, "fecha": "2026-11-05", "descripcion": "Compra a 12.***.***-9 con tarjeta ****8263", "monto": 12500,
+    "tipo": "cargo", "tipo_movimiento": "compra", "categoria": null,
+    "cuenta": { "id": 1, "nombre": "Visa Valeska", "tipo": "tarjeta_credito", "banco": "Banco de Chile", "titular": "Valeska Sanhueza", "ultimos4": "8263" },
+    "cuenta_destino": null, "es_prestamo": false, "persona_prestamo": null, "compra_cuota_id": null, "numero_cuota": null, "tiene_comprobante": false
+  }]
+}
+```
+
+### `GET /api/v1/movimientos/:id`
+
+Un movimiento, con la misma forma: `{ "movimiento": { ... } }`. `404` si no existe.
+
+### `GET /api/v1/cuotas`
+
+Compras en cuotas (activas y terminadas) con el **nombre mostrado** (`nombre`), el nombre real (`nombre_real`, el que empareja con las cartolas), sus grupos y totales por titular. `pagado` = el mayor entre los pagos vinculados y cuotas pagadas × cuota.
+
+```json
+{
+  "compras": [{
+    "id": 1, "nombre": "Mac", "nombre_real": "Apple", "nombre_mostrar": "Mac", "acreedor": "Valeska",
+    "monto_cuota": 202332, "total_cuotas": 12, "cuotas_pagadas": 7, "cuotas_restantes": 5,
+    "pagado": 1416324, "se_debe": 1011660, "terminada": false, "grupo_id": 5, "fecha_inicio": null, "dia_pago": null
+  }],
+  "grupos": [{ "id": 5, "nombre": "Mac", "acreedor": "Valeska", "cuota_mensual": 224081, "pagado": 1568567, "se_debe": 1120405, "compras": [1, 2] }],
+  "titulares": [{ "titular": "Valeska", "pagado": 1568567, "se_debe": 1120405 }],
+  "total": { "pagado": 1568567, "se_debe": 1120405 }
+}
+```
+
+### `GET /api/v1/deudas`
+
+Primero lo que te deben (`te_deben`: préstamos que hiciste) y después lo que debes (`debes`: deudas con abonos libres y saldos a favor de otros).
+
+```json
+{
+  "te_deben": [{ "tipo": "prestamo", "persona": "Pedro", "saldo": 20000, "prestado": 50000, "pagado": 30000 }],
+  "debes": [{ "tipo": "deuda_libre", "id": 1, "persona": "Mamá", "descripcion": null, "monto_total": 300000, "abonado": 50000, "pendiente": 250000, "ultimo_abono": "2026-11-20", "fecha_inicio": "2026-11-01", "activa": true }],
+  "total_te_deben": 20000,
+  "total_debes": 250000
+}
+```
+
+### `GET /api/v1/deudas/:id/abonos`
+
+```json
+{
+  "deuda": { "tipo": "deuda_libre", "id": 1, "persona": "Mamá", "monto_total": 300000, "abonado": 50000, "pendiente": 250000 },
+  "abonos": [{ "id": 1, "monto": 50000, "fecha": "2026-11-20", "movimiento_id": 14, "con_comprobante": true }]
+}
+```
+
+### `GET /api/v1/categorias`
+
+```json
+{ "categorias": [{ "id": 3, "nombre": "Comida" }, { "id": 4, "nombre": "Cuentas y Servicios" }] }
+```
+
+## Escritura básica
+
+### `POST /api/v1/movimientos`
+
+Crea un movimiento con los mismos pasos que el bot al pulsar Guardar. Campos: `cuenta_id` y `monto` (obligatorios), `descripcion` (obligatoria), `fecha` (AAAA-MM-DD; hoy en Chile por defecto), `tipo` (`cargo`|`abono`), `tipo_movimiento`, `categoria_id` (si falta, se aplican las reglas de autocategorización de siempre) y `cuenta_destino_id` (obligatoria en `pago_tarjeta` y `transferencia_propia`).
+
+```bash
+curl -X POST http://192.168.0.10:3010/api/v1/movimientos -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{ "cuenta_id": 1, "descripcion": "Almuerzo", "monto": 5500, "fecha": "2026-11-26" }'
+```
+```json
+{ "movimiento": { "id": 2, "fecha": "2026-11-26", "descripcion": "Almuerzo", "monto": 5500, "tipo": "cargo", "tipo_movimiento": "compra", "categoria": { "id": 3, "nombre": "Comida" }, "cuenta": { "id": 1, "nombre": "Visa Valeska", "ultimos4": "8263" } } }
+```
+
+### `DELETE /api/v1/movimientos/:id`
+
+Elimina el movimiento con el mismo efecto que en el bot: si era el pago de una cuota, el contador retrocede, el comprobante va a la papelera y queda un registro en el historial (`historial_id`).
+
+```json
+{ "ok": true, "eliminado": 2, "historial_id": 7 }
+```
+
+### `POST /api/v1/deudas/:id/abonos`
+
+Registra un abono a una deuda con abonos libres. **La transferencia es el gasto** (un movimiento normal) y el abono solo la vincula a la deuda: este endpoint nunca crea un movimiento, así que no se cuenta doble en `/plan` ni en los gastos. Para ligarlo a la transferencia, crea primero el movimiento (`POST /movimientos`) y pasa su id en `movimiento_id`; sin él, el abono queda «sin transferencia ligada». Campos: `monto` (obligatorio), `fecha` y `movimiento_id` (opcionales).
+
+```bash
+curl -X POST http://192.168.0.10:3010/api/v1/deudas/1/abonos -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{ "monto": 50000, "fecha": "2026-11-20", "movimiento_id": 14 }'
+```
+```json
+{
+  "abono": { "id": 1, "monto": 50000, "fecha": "2026-11-20", "movimiento_id": 14 },
+  "deuda": { "tipo": "deuda_libre", "id": 1, "persona": "Mamá", "monto_total": 300000, "abonado": 50000, "pendiente": 250000, "ultimo_abono": "2026-11-20", "activa": true }
+}
+```
+
+Errores típicos: `404` si la deuda o la transferencia no existen, `409` si la deuda está cerrada o esa transferencia ya está abonada.

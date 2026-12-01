@@ -129,6 +129,7 @@ export async function inicializarDB() {
     migrarCargosCartola(database);
     migrarBotonesTemporales(database);
     migrarMensajesChat(database);
+    migrarSesionesApp(database);
     migrarRegistros(database);
     migrarDestinatarios(database);
 
@@ -353,6 +354,24 @@ function migrarCuotasYDeudas(database) {
     );
     CREATE INDEX IF NOT EXISTS idx_abonos_deuda ON abonos(deuda_id);
     CREATE INDEX IF NOT EXISTS idx_abonos_movimiento ON abonos(movimiento_id);
+  `);
+}
+
+/** Migración idempotente (SQLite): sesiones de la app (refresh tokens hasheados) para la API /api/v1 */
+function migrarSesionesApp(database) {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS sesiones_app (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      token_hash TEXT NOT NULL UNIQUE,
+      dispositivo TEXT NOT NULL,
+      ip TEXT,
+      chat_id INTEGER NOT NULL,
+      creado_en INTEGER NOT NULL,
+      ultimo_uso INTEGER NOT NULL,
+      expira_en INTEGER NOT NULL,
+      revocada INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_sesiones_app_activas ON sesiones_app(revocada, expira_en);
   `);
 }
 

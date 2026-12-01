@@ -315,3 +315,18 @@ CREATE TABLE IF NOT EXISTS abonos (
   INDEX idx_abonos_deuda (deuda_id),
   INDEX idx_abonos_movimiento (movimiento_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Sesiones de la app (API /api/v1): solo el hash del refresh token, nunca el token. Fechas en milisegundos.
+CREATE TABLE IF NOT EXISTS sesiones_app (
+  id INT PRIMARY KEY AUTO_INCREMENT,
+  token_hash VARCHAR(64) NOT NULL,
+  dispositivo VARCHAR(100) NOT NULL,
+  ip VARCHAR(64) NULL,
+  chat_id BIGINT NOT NULL,
+  creado_en BIGINT NOT NULL,
+  ultimo_uso BIGINT NOT NULL,
+  expira_en BIGINT NOT NULL,
+  revocada TINYINT NOT NULL DEFAULT 0,
+  UNIQUE KEY uq_sesiones_app_token (token_hash),
+  INDEX idx_sesiones_app_activas (revocada, expira_en)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

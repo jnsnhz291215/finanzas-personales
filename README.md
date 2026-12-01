@@ -941,6 +941,15 @@ npm run reparar-fechas -- --aplicar # repara, en una transacción
   coma, opcional). Con 400 (`API_KEY_INVALID`), 401 o 403 no sigue probando. El log dice qué modelo falló y cuál respondió; si todos fallan, el bot
   sigue con las reglas locales. Un modelo que da 404 se omite durante 10 minutos. Para agregar otra tarea, se suma una entrada a `TAREAS`.
 
+### API REST /api/v1 para la app
+
+Una API JSON versionada y segura para la futura app Flutter, con las mismas funciones de dominio que usa el bot (Telegram sigue funcionando igual). Está
+**apagada por defecto**: es un servidor aparte de la web antigua, que solo sirve `/api/v1` y se enciende con `API_HABILITADA=true`. Todo `/api/v1` solo
+acepta la red local (`192.168.0.0/24`), Tailscale (`100.64.0.0/10`) y localhost (`APP_REDES_PERMITIDAS`), usa la IP real del socket y **rechaza siempre**
+cualquier request con `cf-connecting-ip` (el túnel de Cloudflare). El login es sin contraseña: la app pide un código de 6 dígitos, llega por el bot solo al
+chat autorizado y se canjea por un access token (15 min) y un refresh token (30 días, guardado hasheado en `sesiones_app`); `/sesiones` en Telegram lista y
+cierra las sesiones. Sin `APP_JWT_SECRET` la API responde 503 y el bot sigue. Endpoints, ejemplos y variables: [docs/API.md](docs/API.md).
+
 ### Una sola decisión por compra, contador a mano y /cancelar
 
 - **Un lote de cartolas** se revisa de la más antigua a la más reciente. De cada compra en cuotas solo se compara con el contador la cuota de la

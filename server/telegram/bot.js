@@ -44,6 +44,9 @@ import { instalarBufferErrores } from './bufferErrores.js';
 import { crearLimpiar } from './limpiarBot.js';
 import { crearCuotasGestion } from './cuotasGestionBot.js';
 import { crearDeudas } from './deudasBot.js';
+import { crearSesiones } from './sesionesBot.js';
+import { insertarMovimiento } from '../movimientosDominio.js';
+import { totalesDelMes } from '../resumenMes.js';
 import {
   esPreguntaDeLote, iniciarLote, hayLote, registrarPregunta, estaCancelado, marcarDescargando, cancelarLote, cerrarPreguntas, textoCancelacion, esOrdenDeCancelar
 } from './loteEnCurso.js';
@@ -83,8 +86,7 @@ import {
   TIPOS_MOVIMIENTO,
   ETIQUETAS_TIPO,
   requiereDestino,
-  resolverTipos,
-  sqlExcluirInternos
+  resolverTipos
 } from '../tiposMovimiento.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -111,6 +113,7 @@ let mantenimiento = null;
 let limpiar = null;
 let cuotasGestion = null;
 let deudas = null;
+let sesionesApp = null;
 // Botones con vencimiento: se quitan solos al vencer (botonesTemporales.js)
 let botonesTemporales = null;
 // Eliminar/corregir/deshacer respondiendo a un mensaje (registrosBot.js); se crea al iniciar el bot
@@ -473,6 +476,9 @@ export async function iniciarBot() {
     mantenimiento.configurarComandos();
     limpiar = crearLimpiar({ bot, enviar, editar, responderCallback, esChatAutorizado });
     limpiar.configurarComandos();
+    // /sesiones: las sesiones abiertas de la app (API /api/v1), con botones para cerrarlas
+    sesionesApp = crearSesiones({ bot, enviar, editar, responderCallback, esc, esChatAutorizado });
+    sesionesApp.configurarComandos();
     // /cancelar (alias /parar y /stop): cancela el lote en curso y los flujos de conversación abiertos
     bot.onText(/^\/(?:cancelar|parar|stop)(?:@\w+)?\s*$/i, async (msg) => {
       if (!esChatAutorizado(msg.chat.id)) return enviar(msg.chat.id, 'No estás autorizado para usar este bot.');
@@ -634,24 +640,8 @@ function configurarComandos() {
       // Mes y año actuales en hora de Chile
       const [anio, mes] = fechaHoySantiago().split('-').map(Number);
 
-      const [movimientos] = await query(
-        `SELECT tipo, SUM(monto) as total
-         FROM movimientos
-         WHERE MONTH(fecha) = ? AND YEAR(fecha) = ?
-           AND ${sqlExcluirInternos()}
-         GROUP BY tipo`,
-        [mes, anio]
-      );
-
-      let totalIngresos = 0;
-      let totalGastos = 0;
-
-      movimientos.forEach(m => {
-        if (m.tipo === 'abono') totalIngresos = m.total;
-        if (m.tipo === 'cargo') totalGastos = m.total;
-      });
-
-      const saldo = totalIngresos - totalGastos;
+      // Los mismos totales que entrega la API (server/resumenMes.js)
+      const { ingresos: totalIngresos, gastos: totalGastos, saldo } = await totalesDelMes(anio, mes);
       const mesNombre = new Date(anio, mes - 1).toLocaleString('es-CL', { month: 'long' });
 
       await enviar(chatId,
@@ -1048,6 +1038,11 @@ function configurarManejadores() {
 
     // Botones de /reboot y /update
     if (sistema && await sistema.manejarCallback(cb, chatId, data)) {
+      return;
+    }
+
+    // Botones de /sesiones
+    if (sesionesApp && await sesionesApp.manejarCallback(cb, chatId, data)) {
       return;
     }
 
@@ -1829,26 +1824,8 @@ async function registrarTransaccion(msg, { confianzaBaja = false, forzar = null,
  * Guarda un movimiento en la base de datos
  */
 async function guardarMovimiento(tx) {
-  const [resultado] = await query(
-    `INSERT INTO movimientos (cuenta_id, cuenta_destino_id, fecha, descripcion, monto, tipo, tipo_movimiento, categoria_id,
-                              es_prestamo, persona_prestamo, archivo_respaldo)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    // categoria_id y cuenta_destino_id pueden ser null; undefined no es válido para el driver
-    [
-      tx.cuenta_id,
-      tx.cuenta_destino_id ?? null,
-      tx.fecha,
-      tx.descripcion,
-      tx.monto,
-      tx.tipo,
-      tx.tipo_movimiento ?? 'compra',
-      tx.categoria_id ?? null,
-      tx.es_prestamo && tx.persona ? 1 : 0,
-      tx.es_prestamo && tx.persona ? tx.persona : null,
-      tx.archivo_respaldo ?? null
-    ]
-  );
-  return resultado.insertId;
+  // El mismo alta que usa la API (server/movimientosDominio.js)
+  return insertarMovimiento(tx);
 }
 
 /** Cuenta desde la que se paga una cuota: la del medio de pago mencionado o la por defecto */
@@ -3633,3 +3610,28 @@ function formatearMonto(monto) {
 }
 
 export { bot };
+
+/**
+ * Para la API (/api/v1): manda un mensaje solo al chat autorizado principal (el primero de TELEGRAM_ALLOWED_CHAT_IDS). Devuelve { chatId, messageId } o
+ * null si el bot no está listo o no hay chat autorizado. Se usa para el código de acceso de la app.
+ */
+export async function enviarAlChatAutorizado(texto) {
+  const chatId = allowedChatIds[0];
+  if (!bot || !isRunning || !chatId) return null;
+  const enviado = await enviar(chatId, texto);
+  return enviado?.message_id ? { chatId, messageId: enviado.message_id } : null;
+}
+
+/** Borra un mensaje del bot (por ejemplo el código de acceso ya vencido); nunca lanza */
+export async function borrarMensajeDelBot(chatId, messageId) {
+  try {
+    await bot.deleteMessage(chatId, messageId);
+  } catch {
+    // ya no existe o ya no se puede borrar
+  }
+}
+
+/** Los chats autorizados (para el bot de sesiones y la API) */
+export function chatsAutorizados() {
+  return [...allowedChatIds];
+}
