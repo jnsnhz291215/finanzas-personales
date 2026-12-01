@@ -49,6 +49,8 @@ import {
 } from './terceros.js';
 import { registrarCargosVistos, posicionesRepetidas } from '../cargosCartola.js';
 import { reutilizarOCrearAutomatica } from '../cuentasTarjetas.js';
+import { cartolaSinVencer, textoPreguntaSinVencer, fechaDMA } from '../cartolaAdelantada.js';
+import { crearEsperaSinVencer } from '../cargas/cargas.js';
 import { fechaHoySantiago, formatearFechaCL } from './fechas.js';
 
 const ESPERA_CARTOLA_SOLO_FOTO_MS = 25 * 1000;
@@ -309,6 +311,14 @@ export function crearLoteTerceros(ctx) {
           pagadas: Number(compra.cuotas_pagadas),
           compraId: compra.id
         };
+        // Cartola adelantada (facturada, no pagada): nunca se avanza el contador ni se marca pagada la cuota; siempre se pregunta
+        const adelantada = cartolaSinVencer({
+          esEstadoTarjeta: item.esEstadoTarjeta, vencimiento: item.vencimiento, facturacion: item.facturacion, movimientos: item.movimientos
+        }, fechaHoySantiago());
+        if (adelantada.sinVencer && lote.cuota && lote.cuota.accion !== 'duplicada') {
+          lote.cuota.consulta = true;
+          lote.cuota.sinVencer = { mes: adelantada.mes, vence: adelantada.vence };
+        }
       }
     }
 
@@ -339,7 +349,9 @@ export function crearLoteTerceros(ctx) {
         `(${dinero(lote.cuota.montoCargo)}, ${formatearFechaCL(lote.cuota.fechaCargo)}). ` +
         (lote.cuota.accion === 'duplicada'
           ? 'Esa cuota ya estaba registrada: no la duplico.'
-          : lote.cuota.consulta
+          : lote.cuota.sinVencer
+            ? 'Esta cartola aún no vence (está facturada, no pagada): no cambio el contador ni marco la cuota como pagada; te pregunto abajo.'
+            : lote.cuota.consulta
             ? `Ojo: en la app llevas ${compra.cuotas_pagadas} pagadas y la que toca es la ${lote.cuota.esperada}; te pregunto abajo cuál usar.`
             : 'Se registra con tu transferencia, no como gasto aparte.')
       );
@@ -382,7 +394,20 @@ export function crearLoteTerceros(ctx) {
     // La cartola no calza con el contador: se pregunta antes de cambiarlo
     if (lote.cuota?.consulta) {
       // Una sola pregunta por compra y por lote, y solo con la cuota más reciente
-      await enviar(chatId,
+      if (lote.cuota.sinVencer) {
+        await enviar(chatId,
+          esc(textoPreguntaSinVencer({ mes: lote.cuota.sinVencer.mes, vence: lote.cuota.sinVencer.vence, numero: lote.cuota.numero, total: lote.cuota.total, compra: lote.cuota.alias })),
+          {
+            reply_markup: {
+              inline_keyboard: [
+                [{ text: 'Sí, ya la pagué', callback_data: 'lcy_s' }, { text: 'No, aún no', callback_data: 'lcy_n' }],
+                [{ text: 'Corregir: van … pagadas', callback_data: 'lcy_c' }],
+                [{ text: 'Cerrar', callback_data: 'lcy_x' }]
+              ]
+            }
+          }
+        );
+      } else await enviar(chatId,
         `La cartola más reciente muestra la cuota <b>${lote.cuota.numero} de ${lote.cuota.total}</b> de ${esc(lote.cuota.alias)}, pero en la app llevas ` +
         `${lote.cuota.pagadas} pagadas. ¿Qué hago con el contador?`,
         {
@@ -1070,6 +1095,17 @@ export function crearLoteTerceros(ctx) {
         cuota.numero = r.despues + 1;
       }
       texto = textoContador(r, cuota.alias, dinero, esc);
+    } else if (eleccion === 'n' && cuota.sinVencer) {
+      // «No, aún no»: la cuota queda en espera hasta su vencimiento y ese día se vuelve a preguntar una sola vez
+      cuota.accion = 'omitida';
+      cuota.estado = 'omitida';
+      await crearEsperaSinVencer({
+        fecha: cuota.fechaCargo, monto: cuota.montoCargo, descripcion: `Cuota ${cuota.numero}/${cuota.total} ${cuota.alias}`,
+        cuenta_id: lote.cuenta?.id ?? null, cuenta_nombre: lote.cuenta?.nombre ?? null, cuota_actual: cuota.numero, cuota_total: cuota.total,
+        compra_cuota_id: cuota.compraId, archivo: lote.item?.nombre ?? null, vence: cuota.sinVencer.vence
+      });
+      texto = `Entendido: la cuota ${cuota.numero}/${cuota.total} de ${esc(cuota.alias)} queda en espera` +
+        `${cuota.sinVencer.vence ? ` hasta su vencimiento (${fechaDMA(cuota.sinVencer.vence)}), y ese día te vuelvo a preguntar una vez` : ''}. El contador no cambia.`;
     } else if (hayComprobante) {
       // Dejarlo, con el comprobante: se registra la cuota que toca
       cuota.accion = 'registrar';

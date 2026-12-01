@@ -287,6 +287,53 @@ curl -X POST http://192.168.0.10:3010/api/v1/deudas/1/abonos -H "Authorization: 
 
 Errores típicos: `404` si la deuda, la cuenta o la transferencia no existen, `409` si la deuda está cerrada o esa transferencia ya está abonada, `400` si falta `cuenta_id` con `crear_transferencia`.
 
+## Cargas
+
+Subes cartolas (PDF o imagen) y un texto opcional desde la app; el servidor los analiza **en segundo plano** con el mismo análisis de archivos del bot (reglas locales primero; un PDF que no alcanza con reglas pasa por Gemini solo como texto enmascarado, nunca imágenes) y deja cada movimiento detectado **en espera**. No se guarda ningún movimiento hasta que lo aceptas en Telegram: al terminar el análisis el bot avisa y pregunta uno por uno (`/pendientes` retoma la revisión, `/cancelar` la detiene y deja lo que falta en espera).
+
+- **Estados de una carga**: `analizando` → `en_espera` → `resolviendo` → `terminada`; o `cancelada` / `error`. Solo una carga se analiza a la vez (`409` si hay otra).
+- **Límites**: hasta 10 archivos por carga, 15 MB cada uno, solo `.pdf`, `.jpg`, `.jpeg` y `.png`; el texto, 500 caracteres. Los archivos quedan en `archivos/AAAA-MM/carga-N-...` del Storage.
+- **Movimiento en espera**: `estado` `pendiente` | `aceptado` | `descartado` | `editado`, y `motivo_codigo` / `motivo` cuando conviene mirarlo: `duplicado` (ya hay uno igual), `sin_cuenta`, `categoria_incierta` o `cartola_sin_vencer`.
+- **Cartolas adelantadas**: un estado de cuenta de tarjeta de crédito con facturación o vencimiento posterior a hoy, o del mes siguiente (zona America/Santiago), se trata como «facturada, no pagada»: nunca se avanza solo el contador de cuotas ni se marca pagada la cuota que trae. Sus cuotas salen con el motivo «Cartola sin vencer: pago no confirmado» y el bot pregunta («Sí, ya la pagué», «No, aún no» —queda en espera hasta el vencimiento y ese día se vuelve a preguntar una vez— o «Corregir: van … pagadas»). Lo mismo vale para una cartola enviada directo por Telegram.
+- **Errores**: siempre `{ paso, causa }`; si falla un archivo, los demás siguen y cada uno trae su `paso` y `causa` corta en `archivos[]`.
+
+### `POST /api/v1/cargas`
+
+`multipart/form-data` con `archivos` (uno o varios) y `texto` (opcional, por ejemplo `credito 8263`, igual que el texto que acompaña un archivo en Telegram). Responde `201` al instante, con la carga en `analizando`.
+
+```bash
+curl -X POST http://192.168.0.10:3010/api/v1/cargas -H "Authorization: Bearer $TOKEN" \
+  -F "archivos=@cartola-nov.pdf" -F "archivos=@captura.png" -F "texto=credito 8263"
+```
+```json
+{ "carga": { "id": 4, "origen": "app", "estado": "analizando", "creada": "2026-12-01T14:54:25.884Z", "texto": "credito ****8263",
+  "archivos": [{ "nombre": "cartola-nov.pdf", "estado": "analizando" }], "resumen": null, "error": null } }
+```
+
+### `GET /api/v1/cargas`
+
+Las últimas 30 cargas, con `resumen` (`movimientos`, `duplicados`, `sin_vencer`, `fallidos`) y `movimientos_por_estado` (`{ "pendiente": 11, "aceptado": 3 }`). La app refresca cada 3 segundos mientras alguna esté `analizando`.
+
+### `GET /api/v1/cargas/:id`
+
+La carga con sus movimientos en espera (solo lectura):
+
+```json
+{ "carga": { "id": 4, "estado": "en_espera", "resumen": { "movimientos": 14, "duplicados": 3, "sin_vencer": 1, "fallidos": 0 },
+  "archivos": [{ "nombre": "cartola-nov.pdf", "estado": "ok", "banco": "Banco de Chile", "cantidad": 14 }],
+  "movimientos": [{ "id": 31, "fecha": "2026-11-05", "monto": 12500, "tipo": "cargo", "descripcion": "UBER TRIP", "categoria": null, "cuenta": "Crédito Valeska",
+    "cuota": { "numero": 3, "total": 12 }, "archivo": "cartola-nov.pdf", "estado": "pendiente", "motivo_codigo": "cartola_sin_vencer",
+    "motivo": "Cartola sin vencer: pago no confirmado", "vence": "2026-12-10", "movimiento_id": null }] } }
+```
+
+### `POST /api/v1/cargas/:id/cancelar`
+
+Detiene el análisis (o la revisión en Telegram, igual que `/cancelar`) y deja la carga `cancelada`, con lo que faltaba como `descartado`. `409` si ya estaba terminada o cancelada.
+
+### Avisos y recordatorios en Telegram
+
+Al terminar el análisis el bot manda «Se terminó de validar los archivos que subiste el D-M-AAAA a las HH:MM (hace X). ¿Quieres terminar el proceso ahora?» con **Sí, revisar ahora**, **Más tarde** y **Cerrar**. Con «Más tarde» la carga sigue en espera y, mientras queden pendientes, a las 20:00 (Santiago) vuelve el mismo aviso actualizado, una vez al día; el recordatorio se apaga desde el mismo mensaje. Con varias cargas en espera hay un solo mensaje que las lista, con un botón por carga. Si subes otra carga el mismo día, se actualiza el aviso anterior (si ya no se puede editar, se borra y se manda uno nuevo).
+
 ## Cuentas y tarjetas
 
 Todo vive en una sola tabla. Una **tarjeta** es de tipo `tarjeta_credito` o `tarjeta_debito`; una **cuenta**, de `cuenta_corriente`, `cuenta_vista`, `cuenta_ahorro` (o `efectivo`, que no se crea ni se borra). Una tarjeta puede existir **sola** o estar **vinculada a una cuenta** (`cuenta_vinculada_id`); una cuenta puede tener **varias tarjetas**.

@@ -18,6 +18,7 @@ const _destinos = [
   _Destino(FontAwesomeIcons.creditCard, 'Cuotas'),
   _Destino(FontAwesomeIcons.handHoldingDollar, 'Deudas'),
   _Destino(FontAwesomeIcons.wallet, 'Cuentas'),
+  _Destino(FontAwesomeIcons.fileArrowUp, 'Carga'),
   _Destino(FontAwesomeIcons.gear, 'Ajustes'),
 ];
 

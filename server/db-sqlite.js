@@ -129,6 +129,7 @@ export async function inicializarDB() {
     migrarPeriodoArchivos(database);
     migrarCargosCartola(database);
     migrarBotonesTemporales(database);
+    migrarCargas(database);
     migrarMensajesChat(database);
     migrarSesionesApp(database);
     migrarRegistros(database);
@@ -410,6 +411,57 @@ function migrarBotonesTemporales(database) {
       UNIQUE (chat_id, message_id)
     );
     CREATE INDEX IF NOT EXISTS idx_botones_temporales_vence ON botones_temporales(vence_en);
+  `);
+}
+
+/**
+ * Migración idempotente (SQLite): cargas (archivos y texto subidos desde la app o Telegram, analizados en segundo plano) y movimientos_en_espera (lo que se
+ * detectó en ellas y todavía no se guardó como movimiento). carga_id es NULL en los que nacen de una cartola enviada directo por Telegram.
+ */
+function migrarCargas(database) {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS cargas (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      origen TEXT NOT NULL DEFAULT 'app',
+      estado TEXT NOT NULL DEFAULT 'analizando',
+      creada INTEGER NOT NULL,
+      actualizada INTEGER NOT NULL,
+      texto TEXT,
+      archivos TEXT,
+      resumen TEXT,
+      error_paso TEXT,
+      error_causa TEXT,
+      aviso_chat_id INTEGER,
+      aviso_message_id INTEGER,
+      recordatorio INTEGER NOT NULL DEFAULT 1,
+      ultimo_recordatorio TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_cargas_estado ON cargas(estado);
+    CREATE TABLE IF NOT EXISTS movimientos_en_espera (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      carga_id INTEGER,
+      orden INTEGER NOT NULL DEFAULT 0,
+      fecha TEXT NOT NULL,
+      monto REAL NOT NULL,
+      tipo TEXT NOT NULL DEFAULT 'cargo',
+      descripcion TEXT,
+      categoria_id INTEGER,
+      categoria_nombre TEXT,
+      cuenta_id INTEGER,
+      cuenta_nombre TEXT,
+      cuota_actual INTEGER,
+      cuota_total INTEGER,
+      compra_cuota_id INTEGER,
+      archivo TEXT,
+      estado TEXT NOT NULL DEFAULT 'pendiente',
+      movimiento_id INTEGER,
+      motivo_codigo TEXT,
+      motivo TEXT,
+      vence TEXT,
+      preguntado INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_espera_carga ON movimientos_en_espera(carga_id);
+    CREATE INDEX IF NOT EXISTS idx_espera_estado ON movimientos_en_espera(estado);
   `);
 }
 

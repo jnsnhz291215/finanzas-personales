@@ -225,6 +225,60 @@ if (MOTOR_ELEGIDO === 'mariadb') {
     );
   }
 
+  /**
+   * Migración idempotente (MariaDB): cargas (archivos y texto subidos desde la app o Telegram, analizados en segundo plano) y movimientos_en_espera
+   * (lo que se detectó en ellas y todavía no se guardó como movimiento). carga_id es NULL en los movimientos en espera que nacen de una cartola
+   * enviada directo por Telegram (cartola sin vencer: pago no confirmado).
+   */
+  async function migrarCargas(connection) {
+    await connection.query(
+      `CREATE TABLE IF NOT EXISTS cargas (
+        id INT PRIMARY KEY AUTO_INCREMENT,
+        origen VARCHAR(10) NOT NULL DEFAULT 'app',
+        estado VARCHAR(12) NOT NULL DEFAULT 'analizando',
+        creada BIGINT NOT NULL,
+        actualizada BIGINT NOT NULL,
+        texto TEXT NULL,
+        archivos TEXT NULL,
+        resumen TEXT NULL,
+        error_paso VARCHAR(60) NULL,
+        error_causa VARCHAR(300) NULL,
+        aviso_chat_id BIGINT NULL,
+        aviso_message_id BIGINT NULL,
+        recordatorio TINYINT NOT NULL DEFAULT 1,
+        ultimo_recordatorio VARCHAR(10) NULL,
+        INDEX idx_cargas_estado (estado)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
+    );
+    await connection.query(
+      `CREATE TABLE IF NOT EXISTS movimientos_en_espera (
+        id INT PRIMARY KEY AUTO_INCREMENT,
+        carga_id INT NULL,
+        orden INT NOT NULL DEFAULT 0,
+        fecha VARCHAR(10) NOT NULL,
+        monto DECIMAL(15,2) NOT NULL,
+        tipo VARCHAR(10) NOT NULL DEFAULT 'cargo',
+        descripcion TEXT NULL,
+        categoria_id INT NULL,
+        categoria_nombre VARCHAR(100) NULL,
+        cuenta_id INT NULL,
+        cuenta_nombre VARCHAR(150) NULL,
+        cuota_actual INT NULL,
+        cuota_total INT NULL,
+        compra_cuota_id INT NULL,
+        archivo VARCHAR(255) NULL,
+        estado VARCHAR(12) NOT NULL DEFAULT 'pendiente',
+        movimiento_id INT NULL,
+        motivo_codigo VARCHAR(30) NULL,
+        motivo VARCHAR(255) NULL,
+        vence VARCHAR(10) NULL,
+        preguntado TINYINT NOT NULL DEFAULT 0,
+        INDEX idx_espera_carga (carga_id),
+        INDEX idx_espera_estado (estado)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
+    );
+  }
+
   /** Migración idempotente (MariaDB): período, cargos leídos, marcados como míos e ignorados de cada cartola importada */
   async function migrarPeriodoArchivos(connection) {
     const [filas] = await connection.query(
@@ -551,6 +605,7 @@ if (MOTOR_ELEGIDO === 'mariadb') {
         await migrarPeriodoArchivos(connection);
         await migrarCargosCartola(connection);
         await migrarBotonesTemporales(connection);
+        await migrarCargas(connection);
         await migrarMensajesChat(connection);
         await migrarSesionesApp(connection);
         await migrarRegistros(connection);

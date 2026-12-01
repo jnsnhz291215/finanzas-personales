@@ -11,6 +11,7 @@ import { exigirConfiguracion, exigirToken, crearRouterAuth } from './autenticaci
 import { rutasSistema } from './sistema.js';
 import { rutasMovimientos, rutasResumen, rutasCategorias, rutasCuotas, rutasDeudas } from './recursos.js';
 import { rutasCuentas, rutasTarjetas } from './cuentasApi.js';
+import { rutasCargas } from './cargasApi.js';
 
 /** Orígenes permitidos para CORS: APP_ORIGENES (separados por coma). Vacío = ningún origen de navegador (las apps nativas no usan CORS). */
 export function parsearOrigenes(valor) {
@@ -56,6 +57,7 @@ export function crearRouterApi({ env = process.env, deps }) {
   protegido.use('/categorias', rutasCategorias());
   protegido.use('/cuentas', rutasCuentas());
   protegido.use('/tarjetas', rutasTarjetas());
+  protegido.use('/cargas', rutasCargas());
   protegido.use('/sistema', rutasSistema(deps));
   router.use(protegido);
 

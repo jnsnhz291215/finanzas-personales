@@ -29,6 +29,8 @@ async function bd() {
 
 /** Tablas de datos que se vacían, en orden: los hijos antes que los padres (por las claves foráneas) */
 export const TABLAS_A_BORRAR = [
+  'movimientos_en_espera',
+  'cargas',
   'abonos',              // abonos de las deudas con abonos libres
   'botones_temporales',  // vencimientos de botones del bot
   'mensajes_chat',       // ids de mensajes del chat (para /limpiar)

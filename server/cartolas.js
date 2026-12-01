@@ -469,6 +469,30 @@ export function fechaDePeriodoEnTexto(texto, anioActual = new Date().getFullYear
   return ultima;
 }
 
+/**
+ * Fechas de un estado de cuenta de tarjeta: { vencimiento, facturacion } en AAAA-MM-DD (null la que no encuentra). Busca en las líneas que hablan de
+ * vencimiento o de pago, y de facturación, cierre o emisión; acepta el año con 2 o 4 dígitos y la fecha en la misma línea o en la siguiente.
+ */
+export function fechasDeFacturacion(texto, anioActual = new Date().getFullYear()) {
+  const lineas = String(texto ?? '').split('\n');
+  const fechaDe = (i) => {
+    for (const linea of [lineas[i], lineas[i + 1]]) {
+      const m = /(?<!\d)(\d{1,2})[/-](\d{1,2})[/-](\d{4}|\d{2})(?!\d)/.exec(linea ?? '');
+      if (!m) continue;
+      const fecha = `${m[3].length === 2 ? `20${m[3]}` : m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+      if (fechaPlausible(fecha, anioActual)) return fecha;
+    }
+    return null;
+  };
+  let vencimiento = null;
+  let facturacion = null;
+  lineas.forEach((linea, i) => {
+    if (!vencimiento && /vencimiento|vence\b|pagar\s+hasta|fecha\s+de\s+pago/i.test(linea)) vencimiento = fechaDe(i);
+    if (!facturacion && /facturaci[oó]n|fecha\s+de\s+cierre|fecha\s+de\s+emisi[oó]n|facturado\s+al/i.test(linea)) facturacion = fechaDe(i);
+  });
+  return { vencimiento, facturacion };
+}
+
 /** ¿El texto es el de un estado de cuenta de tarjeta de crédito? Filas con cuota NN/TT y tasa, o sus encabezados típicos */
 export function esTextoDeEstadoTarjeta(texto, filasTarjeta = 0) {
   if (filasTarjeta > 0) return true;
@@ -625,13 +649,13 @@ export async function analizarPDF(buffer, { interpretarConIA = null } = {}) {
   const reglas = movimientosDesdeTextoPDF(texto);
   // En un estado de cuenta de tarjeta las líneas sin tipo son encabezados con fechas (el período), no movimientos
   if (reglas.movimientos.length >= MIN_MOVIMIENTOS_REGLAS && (reglas.sinTipo === 0 || reglas.filasTarjeta > 0)) {
-    return { movimientos: reglas.movimientos, origen: 'reglas', legible: true, banco, ultimos4, esEstadoTarjeta: reglas.esEstadoTarjeta };
+    return { movimientos: reglas.movimientos, origen: 'reglas', legible: true, banco, ultimos4, esEstadoTarjeta: reglas.esEstadoTarjeta, ...fechasDeFacturacion(texto) };
   }
 
   if (interpretarConIA) {
     const lista = await interpretarConIA(enmascararTextoCartola(texto));
     const { movimientos } = validarMovimientosIA(lista, texto);
-    if (movimientos.length > 0) return { movimientos, origen: 'ia', legible: true, banco, ultimos4 };
+    if (movimientos.length > 0) return { movimientos, origen: 'ia', legible: true, banco, ultimos4, ...fechasDeFacturacion(texto) };
   }
 
   return { movimientos: [], origen: null, legible: true, banco, ultimos4, esEstadoTarjeta: reglas.esEstadoTarjeta };
@@ -641,7 +665,7 @@ export async function analizarPDF(buffer, { interpretarConIA = null } = {}) {
 export function analizarTexto(texto) {
   const banco = buscarBanco(normalizar(texto))?.nombre ?? null;
   const reglas = movimientosDesdeTextoPDF(texto);
-  return { movimientos: reglas.movimientos, banco, ultimos4: buscarUltimos4(texto), sinTipo: reglas.sinTipo, esEstadoTarjeta: reglas.esEstadoTarjeta };
+  return { movimientos: reglas.movimientos, banco, ultimos4: buscarUltimos4(texto), sinTipo: reglas.sinTipo, esEstadoTarjeta: reglas.esEstadoTarjeta, ...fechasDeFacturacion(texto) };
 }
 
 // ---------------------------------------------------------------------------

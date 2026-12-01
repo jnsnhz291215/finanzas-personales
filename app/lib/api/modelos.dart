@@ -497,3 +497,150 @@ class CuentasAgrupadas {
     );
   }
 }
+
+// ---------------------------------------------------------------------------
+// Cargas
+// ---------------------------------------------------------------------------
+
+/// Un movimiento detectado en una carga que todavía no se guarda: se resuelve en Telegram con /pendientes.
+class MovimientoEspera {
+  const MovimientoEspera({
+    required this.id,
+    required this.fecha,
+    required this.monto,
+    required this.tipo,
+    required this.descripcion,
+    required this.estado,
+    this.categoria,
+    this.cuenta,
+    this.cuota,
+    this.archivo,
+    this.motivo,
+    this.motivoCodigo,
+  });
+
+  final int id;
+  final String fecha;
+  final num monto;
+  final String tipo;
+  final String descripcion;
+
+  /// 'pendiente' | 'aceptado' | 'descartado' | 'editado'.
+  final String estado;
+  final String? categoria;
+  final String? cuenta;
+
+  /// «3/12» si es una cuota.
+  final String? cuota;
+  final String? archivo;
+
+  /// Por qué conviene mirarlo (posible duplicado, categoría incierta, cartola sin vencer...).
+  final String? motivo;
+  final String? motivoCodigo;
+
+  factory MovimientoEspera.fromJson(Map<String, dynamic> j) {
+    final c = j['cuota'] is Map ? Map<String, dynamic>.from(j['cuota'] as Map) : null;
+    return MovimientoEspera(
+      id: _int(j['id']),
+      fecha: _txt(j['fecha']) ?? '',
+      monto: _num(j['monto']),
+      tipo: _txt(j['tipo']) ?? 'cargo',
+      descripcion: _txt(j['descripcion']) ?? '',
+      estado: _txt(j['estado']) ?? 'pendiente',
+      categoria: _txt(j['categoria']),
+      cuenta: _txt(j['cuenta']),
+      cuota: c == null ? null : '${_int(c['numero'])}/${_int(c['total'])}',
+      archivo: _txt(j['archivo']),
+      motivo: _txt(j['motivo']),
+      motivoCodigo: _txt(j['motivo_codigo']),
+    );
+  }
+}
+
+/// Un archivo de una carga con lo que se pudo leer (o por qué no).
+class ArchivoCarga {
+  const ArchivoCarga({required this.nombre, required this.estado, this.paso, this.causa, this.cantidad});
+
+  final String nombre;
+  final String estado;
+  final String? paso;
+  final String? causa;
+  final int? cantidad;
+
+  bool get fallo => estado != 'ok' && estado != 'analizando';
+
+  factory ArchivoCarga.fromJson(Map<String, dynamic> j) => ArchivoCarga(
+        nombre: _txt(j['nombre']) ?? 'archivo',
+        estado: _txt(j['estado']) ?? 'ok',
+        paso: _txt(j['paso']),
+        causa: _txt(j['causa']),
+        cantidad: j['cantidad'] == null ? null : _int(j['cantidad']),
+      );
+}
+
+/// Una carga: lo que se subió y el estado del análisis. 'analizando' | 'en_espera' | 'resolviendo' | 'terminada' | 'cancelada' | 'error'.
+class Carga {
+  const Carga({
+    required this.id,
+    required this.estado,
+    required this.creada,
+    required this.archivos,
+    this.texto,
+    this.movimientos = 0,
+    this.duplicados = 0,
+    this.sinVencer = 0,
+    this.porEstado = const {},
+    this.errorPaso,
+    this.errorCausa,
+    this.lista,
+  });
+
+  final int id;
+  final String estado;
+  final DateTime creada;
+  final String? texto;
+  final List<ArchivoCarga> archivos;
+  final int movimientos;
+  final int duplicados;
+  final int sinVencer;
+
+  /// Cuántos movimientos hay en cada estado (pendiente, aceptado...).
+  final Map<String, int> porEstado;
+  final String? errorPaso;
+  final String? errorCausa;
+
+  /// Los movimientos en espera (solo en el detalle).
+  final List<MovimientoEspera>? lista;
+
+  bool get analizando => estado == 'analizando';
+
+  factory Carga.fromJson(Map<String, dynamic> j) {
+    final resumen = j['resumen'] is Map ? Map<String, dynamic>.from(j['resumen'] as Map) : <String, dynamic>{};
+    final error = j['error'] is Map ? Map<String, dynamic>.from(j['error'] as Map) : null;
+    final porEstado = j['movimientos_por_estado'] is Map
+        ? (j['movimientos_por_estado'] as Map).map((k, v) => MapEntry('$k', _int(v)))
+        : <String, int>{};
+    return Carga(
+      id: _int(j['id']),
+      estado: _txt(j['estado']) ?? 'analizando',
+      creada: DateTime.tryParse('${j['creada']}')?.toLocal() ?? DateTime.now(),
+      texto: _txt(j['texto']),
+      archivos: _lista(j['archivos']).map(ArchivoCarga.fromJson).toList(),
+      movimientos: _int(resumen['movimientos']),
+      duplicados: _int(resumen['duplicados']),
+      sinVencer: _int(resumen['sin_vencer']),
+      porEstado: porEstado,
+      errorPaso: error == null ? null : _txt(error['paso']),
+      errorCausa: error == null ? null : _txt(error['causa']),
+      lista: j['movimientos'] is List ? _lista(j['movimientos']).map(MovimientoEspera.fromJson).toList() : null,
+    );
+  }
+}
+
+/// Un archivo elegido para subir (nombre y contenido).
+class ArchivoSubido {
+  const ArchivoSubido({required this.nombre, required this.bytes});
+
+  final String nombre;
+  final List<int> bytes;
+}

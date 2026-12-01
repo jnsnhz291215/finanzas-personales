@@ -1,3 +1,5 @@
+import 'package:dio/dio.dart';
+
 import 'api_client.dart';
 import 'modelos.dart';
 
@@ -127,6 +129,29 @@ class Repositorio {
       if (crearTransferencia) 'cuenta_id': cuentaId,
       if (!crearTransferencia) 'movimiento_id': ?movimientoId,
     });
+  }
+
+  // Cargas
+  Future<List<Carga>> cargas() async {
+    final j = await _api.get('/cargas');
+    final lista = j['cargas'];
+    return lista is List ? lista.whereType<Map>().map((e) => Carga.fromJson(Map<String, dynamic>.from(e))).toList() : <Carga>[];
+  }
+
+  Future<Carga> carga(int id) async => Carga.fromJson(Map<String, dynamic>.from((await _api.get('/cargas/$id'))['carga'] as Map));
+
+  /// Sube archivos y un texto opcional (por ejemplo «credito 8263»). Responde al instante: el análisis sigue en el servidor.
+  Future<Carga> subirCarga({String texto = '', required List<ArchivoSubido> archivos}) async {
+    final form = FormData.fromMap({
+      if (texto.trim().isNotEmpty) 'texto': texto.trim(),
+      'archivos': [for (final a in archivos) MultipartFile.fromBytes(a.bytes, filename: a.nombre)],
+    });
+    final j = await _api.post('/cargas', cuerpo: form);
+    return Carga.fromJson(Map<String, dynamic>.from(j['carga'] as Map));
+  }
+
+  Future<void> cancelarCarga(int id) async {
+    await _api.post('/cargas/$id/cancelar');
   }
 
   // Cuentas y tarjetas

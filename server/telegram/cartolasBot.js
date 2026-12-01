@@ -29,6 +29,7 @@ import { formatearFechaCL } from './fechas.js';
 import { buscarCuentaPorTexto } from './intenciones.js';
 import { leerContextoCartola, contextoUtil, cruzarContextoConCuentas, VENTANA_CONTEXTO_MS } from './contextoCartola.js';
 import { TIPO_DB, nombreAutomatico } from './cuentas.js';
+import { analizarArchivo, EXT_IMAGEN } from '../analisisArchivos.js';
 import { reutilizarOCrearAutomatica, esTarjeta } from '../cuentasTarjetas.js';
 
 // Tiempo que se recuerda una importación pendiente en memoria (el archivo en tmp/ dura 24 horas)
@@ -130,7 +131,6 @@ export function describirContexto(c) {
   return [tipos[c.tipo], c.digitos ? `****${c.digitos}` : null, c.titular ? `de ${c.titular}` : null].filter(Boolean).join(' ');
 }
 
-const EXT_IMAGEN = ['.jpg', '.jpeg', '.png'];
 
 export function crearCartolas(ctx) {
   const { enviar, editar, responderCallback, esc, formatearMonto, ofrecerPagoPorCartola, guardarNoLeido } = ctx;
@@ -243,47 +243,6 @@ export function crearCartolas(ctx) {
   // -------------------------------------------------------------------------
 
   /** Lee un archivo. Devuelve { estado: 'ok'|'escaneado'|'ilegible', movimientos, origen, banco, formato } */
-  async function analizarArchivo({ buffer, ext, nombre = 'el archivo' }) {
-    try {
-      if (EXT_IMAGEN.includes(ext)) {
-        // Foto de una cartola: OCR local y las mismas reglas del PDF (sin IA). Las tablas salen peor que en un PDF.
-        const { leerTextoDeImagen } = await import('../ocr.js');
-        const r = analizarTexto(await leerTextoDeImagen(buffer));
-        if (r.movimientos.length === 0) return { estado: 'ilegible' };
-        return {
-          estado: 'ok', movimientos: r.movimientos, origen: 'ocr', banco: r.banco,
-          ultimos4: r.ultimos4 ?? [], formato: r.banco ?? 'Foto de cartola', esEstadoTarjeta: Boolean(r.esEstadoTarjeta)
-        };
-      }
-      if (ext === '.pdf') {
-        const r = await analizarPDF(buffer, { interpretarConIA: interpretarMovimientosCartola });
-        if (r.escaneado) return { estado: 'escaneado' };
-        if (r.movimientos.length === 0) return { estado: 'ilegible' };
-        return {
-          estado: 'ok',
-          movimientos: r.movimientos,
-          origen: r.origen,
-          banco: r.banco,
-          ultimos4: r.ultimos4 ?? [],
-          formato: r.banco ?? 'PDF sin banco reconocido',
-          esEstadoTarjeta: Boolean(r.esEstadoTarjeta)
-        };
-      }
-
-      const r = await analizarCartola(buffer, ext);
-      if (r.esManual || r.movimientos.length === 0) return { estado: 'ilegible' };
-      const nombre = r.formato?.banco;
-      const reconocido = nombre && !['Genérico', 'Manual'].includes(nombre) ? nombre : null;
-      return {
-        estado: 'ok', movimientos: r.movimientos, origen: null, banco: reconocido,
-        ultimos4: r.ultimos4 ?? [], formato: nombre ?? 'Formato genérico'
-      };
-    } catch (error) {
-      // El detalle (con stack, sin el contenido del archivo) queda en el log; al usuario se le da la causa corta
-      const paso = EXT_IMAGEN.includes(ext) ? 'ocr' : ext === '.pdf' ? 'leer_pdf' : 'reconocer_formato';
-      return { estado: 'ilegible', causa: describirError(error, paso, nombre).causa };
-    }
-  }
 
   // -------------------------------------------------------------------------
   // Cola por chat
@@ -488,6 +447,8 @@ export function crearCartolas(ctx) {
           ultimos4: analisis.ultimos4 ?? [],
           formato: analisis.formato,
           esEstadoTarjeta: Boolean(analisis.esEstadoTarjeta),
+          vencimiento: analisis.vencimiento ?? null,
+          facturacion: analisis.facturacion ?? null,
           movimientos: analisis.movimientos,
           estado: 'pendiente',
           importados: 0,

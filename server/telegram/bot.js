@@ -42,6 +42,7 @@ import { crearResetCuenta } from './resetCuentaBot.js';
 import { crearBotonesTemporales } from './botonesTemporales.js';
 import { crearMantenimiento } from './mantenimientoBot.js';
 import { crearBorradoTotal } from './borradoTotalBot.js';
+import { crearCargasBot } from './cargasBot.js';
 import { instalarBufferErrores } from './bufferErrores.js';
 import { crearLimpiar } from './limpiarBot.js';
 import { crearCuotasGestion } from './cuotasGestionBot.js';
@@ -114,6 +115,8 @@ let sistema = null;
 let mantenimiento = null;
 // /borrartodo y la restauración de respaldos, con código por Telegram (borradoTotalBot.js); se crea al iniciar el bot
 let borradoTotal = null;
+// Cargas de la app: aviso, revisión uno por uno y /pendientes (cargasBot.js); se crea al iniciar el bot
+let cargasBot = null;
 let limpiar = null;
 let cuotasGestion = null;
 let deudas = null;
@@ -484,6 +487,9 @@ export async function iniciarBot() {
     sistema.configurarComandos();
     borradoTotal = crearBorradoTotal({ bot, enviar, editar, responderCallback, esc, esChatAutorizado, botonesTemporales, borrarMensaje });
     borradoTotal.configurarComandos();
+    cargasBot = crearCargasBot({ bot, enviar, editar, responderCallback, esc, esChatAutorizado, botonesTemporales, chatId: () => allowedChatIds[0] ?? null });
+    cargasBot.configurarComandos();
+    cargasBot.iniciar();
     mantenimiento = crearMantenimiento({
       bot, enviar, editar, responderCallback, esc, esChatAutorizado,
       iniciarRestauracion: (chatId, messageId) => borradoTotal.iniciarRestauracion(chatId, messageId)
@@ -883,6 +889,11 @@ function configurarManejadores() {
       return;
     }
 
+    // El monto nuevo de un movimiento en revisión (cargas)
+    if (msg.text && !msg.reply_to_message && cargasBot && await cargasBot.manejarTexto(msg)) {
+      return;
+    }
+
     // "resetea la cuenta 8263", "borra enero de la 8263": borrar los datos de una cuenta o de un período (con confirmación)
     if (msg.text && !msg.reply_to_message && resetCuenta && await resetCuenta.manejarTexto(msg)) {
       return;
@@ -1068,6 +1079,11 @@ function configurarManejadores() {
 
     // Botones de /limpiar
     if (limpiar && await limpiar.manejarCallback(cb, chatId, data)) {
+      return;
+    }
+
+    // Botones de la revisión de cargas
+    if (cargasBot && await cargasBot.manejarCallback(cb, chatId, data)) {
       return;
     }
 
@@ -3522,7 +3538,7 @@ async function cancelarTodo(chatId) {
       if (tx.messageId) await bot.editMessageReplyMarkup({ inline_keyboard: [] }, { chat_id: chatId, message_id: tx.messageId }).catch(() => {});
       flujos++;
     }
-    for (const modulo of [cuotas, cuotasGestion, deudas, editarCuenta, admin, borradoTotal]) {
+    for (const modulo of [cuotas, cuotasGestion, deudas, editarCuenta, admin, borradoTotal, cargasBot]) {
       flujos += (await modulo?.cancelarFlujo?.(chatId)) ?? 0;
     }
 

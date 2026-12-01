@@ -1,0 +1,482 @@
+/**
+ * Cargas en Telegram: el aviso cuando termina el análisis de lo que subiste desde la app, la revisión uno por uno de los movimientos en espera,
+ * /pendientes y los recordatorios (20:00 hora de Santiago, una vez al día, mientras queden pendientes).
+ *
+ * Botones (prefijo ep): epr_<carga|0> revisar · epl_x más tarde · epo_x recordatorio sí/no · epa_<mov> aceptar · epd_<mov> descartar ·
+ * epc_<mov> cambiar categoría · epk_<mov>_<cat> elegir categoría · epu_<mov> cambiar cuenta · epv_<mov>_<cuenta> elegir cuenta · epm_<mov> editar monto ·
+ * ept_<carga> aceptar todos los que quedan sin dudas · epy_<mov> «sí, ya la pagué» · epn_<mov> «no, aún no» · epz_<mov> corregir cuántas van pagadas ·
+ * epw_<mov>_<n> elegir cuántas.
+ * Las preguntas llevan botones temporales (botonesTemporales.js): vencen a los 15 minutos y /pendientes las retoma.
+ */
+
+import { botonCerrar } from './cerrar.js';
+import { describirError } from './errores.js';
+import { fechaHoySantiago } from './fechas.js';
+import { listarCategorias, listarCuentasConBanco } from '../gestion.js';
+import { obtenerCompra, fijarCuotasPagadas } from '../cuotas.js';
+import { fechaDMA, textoPreguntaSinVencer, nombreDeMes } from '../cartolaAdelantada.js';
+import {
+  cargasEnEspera, obtenerCarga, movimientosPendientes, obtenerEspera, editarEspera, aceptarEspera, descartarEspera, posponerHastaVencer, fijarEstadoCarga,
+  guardarAviso, fijarRecordatorio, marcarRecordatorioEnviado, vencidosPorPreguntar, marcarRepreguntado, registrarAlTerminar, registrarCancelador
+} from '../cargas/cargas.js';
+
+const VIDA_PREGUNTA_MS = 15 * 60 * 1000;
+const ZONA = 'America/Santiago';
+const HORA_RECORDATORIO = 20;
+
+// ---------------------------------------------------------------------------
+// Texto (funciones puras)
+// ---------------------------------------------------------------------------
+
+const dinero = (n) => `$${Math.round(Number(n)).toLocaleString('es-CL')}`;
+
+/** "hace 5 minutos", "hace 2 horas", "hace 3 días" */
+export function haceCuanto(desdeMs, ahoraMs = Date.now()) {
+  const min = Math.max(0, Math.round((ahoraMs - desdeMs) / 60000));
+  if (min < 60) return `hace ${min} ${min === 1 ? 'minuto' : 'minutos'}`;
+  const horas = Math.round(min / 60);
+  if (horas < 24) return `hace ${horas} ${horas === 1 ? 'hora' : 'horas'}`;
+  const dias = Math.round(horas / 24);
+  return `hace ${dias} ${dias === 1 ? 'día' : 'días'}`;
+}
+
+/** "5-12-2026 a las 14:30" en hora de Santiago */
+export function fechaYHora(ms) {
+  const hora = new Intl.DateTimeFormat('es-CL', { timeZone: ZONA, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(ms));
+  return `${fechaDMA(fechaHoySantiago(new Date(ms)))} a las ${hora}`;
+}
+
+/** Hora (0-23) de Santiago */
+export function horaSantiago(ahora = new Date()) {
+  return Number(new Intl.DateTimeFormat('en-GB', { timeZone: ZONA, hour: '2-digit', hourCycle: 'h23' }).format(ahora));
+}
+
+/**
+ * El texto del aviso. Con una carga: «Se terminó de validar los archivos que subiste el D-M-AAAA a las HH:MM (hace X). ¿Quieres terminar el proceso
+ * ahora?»; con varias, un solo mensaje que las lista (fecha, hace cuánto y cantidad de movimientos). `cargas` trae `creada` y `pendientes`.
+ */
+export function textoAviso(cargas, ahoraMs = Date.now(), esc = (t) => t) {
+  if (cargas.length === 1) {
+    const c = cargas[0];
+    const dup = c.resumen?.duplicados ? `, ${c.resumen.duplicados} posible${c.resumen.duplicados === 1 ? '' : 's'} duplicado${c.resumen.duplicados === 1 ? '' : 's'}` : '';
+    return `Se terminó de validar los archivos que subiste el ${fechaYHora(c.creada)} (${haceCuanto(c.creada, ahoraMs)}). ¿Quieres terminar el proceso ahora?\n` +
+      `<i>${c.pendientes} movimiento${c.pendientes === 1 ? '' : 's'} en espera${dup}.</i>`;
+  }
+  return 'Tienes cargas validadas esperando que las termines:\n' +
+    cargas.map(c => `• ${esc(fechaYHora(c.creada))} (${haceCuanto(c.creada, ahoraMs)}): ${c.pendientes} movimiento${c.pendientes === 1 ? '' : 's'}`).join('\n') +
+    '\n¿Cuál quieres terminar ahora?';
+}
+
+export function tecladoAviso(cargas, recordatorio) {
+  const filas = cargas.length === 1
+    ? [[{ text: 'Sí, revisar ahora', callback_data: `epr_${cargas[0].id}` }, { text: 'Más tarde', callback_data: 'epl_x' }]]
+    : [
+      ...cargas.map(c => [{ text: `Revisar ${fechaYHora(c.creada)}`.slice(0, 40), callback_data: `epr_${c.id}` }]),
+      [{ text: 'Más tarde', callback_data: 'epl_x' }]
+    ];
+  filas.push([{ text: recordatorio ? 'Apagar recordatorio diario' : 'Activar recordatorio diario', callback_data: 'epo_x' }]);
+  filas.push(botonCerrar());
+  return filas;
+}
+
+/** La pregunta de un movimiento en espera */
+export function textoMovimiento(m, { indice, total }, esc = (t) => t) {
+  const cuota = m.cuota ? ` · cuota ${m.cuota.numero}/${m.cuota.total}` : '';
+  return [
+    `<b>Movimiento ${indice} de ${total}</b>`,
+    `${esc(m.fecha.split('-').reverse().join('-'))} · <b>${dinero(m.monto)}</b> (${m.tipo === 'abono' ? 'abono' : 'cargo'})${cuota}`,
+    esc(m.descripcion),
+    `Categoría: ${m.categoria ? esc(m.categoria) : 'sin categoría'}`,
+    `Cuenta: ${m.cuenta ? esc(m.cuenta) : 'sin cuenta'}`,
+    ...(m.motivo ? [`<i>Duda: ${esc(m.motivo)}</i>`] : [])
+  ].join('\n');
+}
+
+export function tecladoMovimiento(m, cargaId) {
+  if (m.motivo_codigo === 'cartola_sin_vencer' && m.compra_cuota_id) {
+    return [
+      [{ text: 'Sí, ya la pagué', callback_data: `epy_${m.id}` }, { text: 'No, aún no', callback_data: `epn_${m.id}` }],
+      [{ text: 'Corregir: van … pagadas', callback_data: `epz_${m.id}` }],
+      botonCerrar()
+    ];
+  }
+  return [
+    [{ text: 'Aceptar', callback_data: `epa_${m.id}` }, { text: 'Descartar', callback_data: `epd_${m.id}` }],
+    [{ text: 'Cambiar categoría', callback_data: `epc_${m.id}` }, { text: 'Cambiar cuenta', callback_data: `epu_${m.id}` }],
+    [{ text: 'Editar monto', callback_data: `epm_${m.id}` }],
+    [{ text: 'Aceptar todos los que quedan sin dudas', callback_data: `ept_${cargaId}` }],
+    botonCerrar()
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// Módulo
+// ---------------------------------------------------------------------------
+
+export function crearCargasBot(ctx) {
+  const { bot, enviar, editar, responderCallback, esc, esChatAutorizado } = ctx;
+  const registro = (t) => console.error(`[cargas/bot] ${t}`);
+
+  // chatId -> { cargaId }: la carga que se está revisando
+  const revisiones = new Map();
+  // chatId -> movimientoId: esperando que se escriba el monto nuevo
+  const esperandoMonto = new Map();
+
+  const chatPrincipal = () => ctx.chatId();
+
+  async function borrarMensaje(chatId, messageId) {
+    try {
+      await bot.deleteMessage(chatId, messageId);
+    } catch {
+      // ya no existe
+    }
+  }
+
+  async function conVencimiento(chatId, texto, teclado, acciones = null) {
+    const enviado = await enviar(chatId, texto, { reply_markup: { inline_keyboard: teclado } });
+    ctx.botonesTemporales?.registrar({
+      chatId, messageId: enviado?.message_id, venceEn: Date.now() + VIDA_PREGUNTA_MS, texto,
+      aviso: 'Estos botones ya no están disponibles: /pendientes retoma la revisión.',
+      acciones: acciones ?? teclado.flat().map(b => b.callback_data).filter(Boolean)
+    });
+    return enviado;
+  }
+
+  // ----- Aviso -----
+
+  /**
+   * Avisa que hay cargas listas. Si ya hay un aviso del mismo día para otra carga en espera, se actualiza ese mismo mensaje con la lista completa; si ya
+   * no se puede editar, se borra y se manda uno nuevo.
+   */
+  async function avisar(carga) {
+    const chatId = chatPrincipal();
+    if (!chatId) return;
+    if (carga.estado === 'error') {
+      await enviar(chatId, `No pude analizar la carga del ${esc(fechaYHora(carga.creada))}.\n${esc(carga.error?.paso ?? 'analizar')}: ${esc(carga.error?.causa ?? 'sin detalle')}`, {
+        reply_markup: { inline_keyboard: [botonCerrar()] }
+      });
+      return;
+    }
+    await actualizarAviso(chatId, { nueva: carga });
+  }
+
+  async function actualizarAviso(chatId, { nueva = null, texto = null } = {}) {
+    const lista = await cargasEnEspera();
+    if (lista.length === 0) return;
+    const hoy = fechaHoySantiago();
+    const previa = lista.find(c => c.aviso && c.id !== nueva?.id && fechaHoySantiago(new Date(c.creada)) === hoy);
+    const recordatorio = lista.every(c => c.recordatorio);
+    const cuerpo = (texto ?? textoAviso(lista, Date.now(), esc));
+    const opciones = { reply_markup: { inline_keyboard: tecladoAviso(lista, recordatorio) } };
+
+    let enviado = null;
+    if (previa?.aviso) {
+      const editado = await editar(cuerpo, { chat_id: previa.aviso.chat_id, message_id: previa.aviso.message_id, ...opciones });
+      if (editado) enviado = { message_id: previa.aviso.message_id };
+      else await borrarMensaje(previa.aviso.chat_id, previa.aviso.message_id);
+    }
+    if (!enviado) enviado = await enviar(chatId, cuerpo, opciones);
+    if (enviado?.message_id) for (const c of lista) await guardarAviso(c.id, chatId, enviado.message_id);
+  }
+
+  // ----- Revisión uno por uno -----
+
+  async function revisar(chatId, cargaId) {
+    const carga = await obtenerCarga(cargaId);
+    if (!carga || ['cancelada', 'terminada', 'error'].includes(carga.estado)) {
+      await enviar(chatId, 'Esa carga ya no está pendiente.');
+      return;
+    }
+    revisiones.set(chatId, { cargaId });
+    if (carga.estado === 'en_espera') await fijarEstadoCarga(cargaId, 'resolviendo');
+    registro(`revisión de la carga ${cargaId}`);
+    await siguiente(chatId);
+  }
+
+  async function siguiente(chatId) {
+    const sesion = revisiones.get(chatId);
+    if (!sesion) return;
+    const pendientes = await movimientosPendientes(sesion.cargaId);
+    if (pendientes.length === 0) {
+      revisiones.delete(chatId);
+      const carga = await obtenerCarga(sesion.cargaId);
+      const cuenta = (e) => carga.movimientos.filter(m => m.estado === e).length;
+      await fijarEstadoCarga(sesion.cargaId, 'terminada');
+      await enviar(chatId, `Listo: terminé la carga. Aceptados ${cuenta('aceptado') + cuenta('editado')}, descartados ${cuenta('descartado')}.`);
+      return;
+    }
+    const todos = (await obtenerCarga(sesion.cargaId)).movimientos;
+    const m = pendientes[0];
+    const indice = todos.findIndex(x => x.id === m.id) + 1;
+    await conVencimiento(chatId, textoMovimiento(m, { indice, total: todos.length }, esc), tecladoMovimiento(m, sesion.cargaId));
+  }
+
+  /** Sigue con el siguiente en un mensaje nuevo; el anterior queda con lo que se decidió */
+  async function resolver(chatId, messageId, textoFinal) {
+    await editar(textoFinal, { chat_id: chatId, message_id: messageId });
+    await siguiente(chatId);
+  }
+
+  async function aceptar(chatId, messageId, id, opciones = {}) {
+    const r = await aceptarEspera(id, opciones);
+    if (r.ok) return resolver(chatId, messageId, 'Aceptado: lo guardé como movimiento.');
+    if (r.motivo === 'sin_cuenta') {
+      await editar('No sé de qué cuenta es: elige una.', { chat_id: chatId, message_id: messageId });
+      return elegirCuenta(chatId, messageId, id);
+    }
+    if (r.motivo === 'duplicada') return resolver(chatId, messageId, 'Esa cuota ya estaba registrada: no la dupliqué.');
+    if (r.motivo === 'cuota_no_calza') {
+      await editar(`Esta cuota no es la que toca (toca la ${r.esperada}). ¿La registro igual y dejo el contador en ese número?`, {
+        chat_id: chatId, message_id: messageId,
+        reply_markup: { inline_keyboard: [[{ text: 'Sí, registrar igual', callback_data: `epf_${id}` }, { text: 'Descartar', callback_data: `epd_${id}` }]] }
+      });
+      return undefined;
+    }
+    return resolver(chatId, messageId, 'No pude guardarlo.');
+  }
+
+  async function elegirCategoria(chatId, messageId, id) {
+    const categorias = await listarCategorias();
+    const filas = [];
+    for (let i = 0; i < categorias.length && i < 24; i += 2) {
+      filas.push(categorias.slice(i, i + 2).map(c => ({ text: c.nombre.slice(0, 24), callback_data: `epk_${id}_${c.id}` })));
+    }
+    filas.push([{ text: 'Volver', callback_data: `epb_${id}` }, ...botonCerrar()]);
+    await editar('¿Qué categoría le pongo?', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: filas } });
+  }
+
+  async function elegirCuenta(chatId, messageId, id) {
+    const cuentas = await listarCuentasConBanco();
+    const filas = cuentas.slice(0, 20).map(c => [{ text: `${c.nombre}${c.ultimos4 ? ` ****${c.ultimos4}` : ''}`.slice(0, 40), callback_data: `epv_${id}_${c.id}` }]);
+    filas.push([{ text: 'Volver', callback_data: `epb_${id}` }, ...botonCerrar()]);
+    await editar('¿De qué cuenta es?', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: filas } });
+  }
+
+  /** Vuelve a mostrar la pregunta de un movimiento en el mismo mensaje */
+  async function mostrar(chatId, messageId, id) {
+    const m = await obtenerEspera(id);
+    const sesion = revisiones.get(chatId);
+    const todos = m?.carga_id ? (await obtenerCarga(m.carga_id)).movimientos : [m];
+    const indice = todos.findIndex(x => x.id === id) + 1;
+    await editar(textoMovimiento(m, { indice, total: todos.length }, esc), {
+      chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: tecladoMovimiento(m, sesion?.cargaId ?? m.carga_id) }
+    });
+  }
+
+  async function aceptarSinDudas(chatId, messageId, cargaId) {
+    const pendientes = await movimientosPendientes(cargaId);
+    let aceptados = 0;
+    for (const m of pendientes) {
+      if (m.motivo_codigo || !m.cuenta_id) continue;
+      if ((await aceptarEspera(m.id)).ok) aceptados++;
+    }
+    registro(`aceptados sin dudas: ${aceptados}`);
+    await editar(`Acepté ${aceptados} movimiento${aceptados === 1 ? '' : 's'} sin dudas. Sigo con los que quedan.`, { chat_id: chatId, message_id: messageId });
+    await siguiente(chatId);
+  }
+
+  // ----- Cartola sin vencer -----
+
+  async function textoSinVencer(m) {
+    const compra = m.compra_cuota_id ? await obtenerCompra(m.compra_cuota_id) : null;
+    return textoPreguntaSinVencer({ mes: m.fecha.slice(0, 7), vence: m.vence, numero: m.cuota?.numero, total: m.cuota?.total, compra: compra?.alias ?? m.descripcion });
+  }
+
+  async function yaPague(chatId, messageId, id) {
+    const r = await aceptarEspera(id, { forzarCuota: true });
+    const texto = r.ok ? 'Listo: registré la cuota como pagada.' : r.motivo === 'duplicada' ? 'Esa cuota ya estaba registrada.' : 'No pude registrar la cuota: falta la cuenta.';
+    return resolver(chatId, messageId, texto);
+  }
+
+  async function aunNo(chatId, messageId, id) {
+    await posponerHastaVencer(id);
+    const m = await obtenerEspera(id);
+    return resolver(chatId, messageId, `Entendido: la cuota queda en espera${m?.vence ? ` hasta su vencimiento (${fechaDMA(m.vence)}) y ese día te vuelvo a preguntar una vez` : ''}. El contador no cambia.`);
+  }
+
+  async function corregir(chatId, messageId, id) {
+    const m = await obtenerEspera(id);
+    const compra = m?.compra_cuota_id ? await obtenerCompra(m.compra_cuota_id) : null;
+    if (!compra) return resolver(chatId, messageId, 'No encontré la compra en cuotas.');
+    const total = Number(compra.total_cuotas);
+    const numeros = [];
+    for (let n = Math.max(0, Number(compra.cuotas_pagadas) - 2); n <= Math.min(total, Number(compra.cuotas_pagadas) + 3); n++) numeros.push(n);
+    await editar(`¿Cuántas cuotas de <b>${esc(compra.alias)}</b> van pagadas? (hoy ${compra.cuotas_pagadas}/${total})`, {
+      chat_id: chatId, message_id: messageId,
+      reply_markup: { inline_keyboard: [numeros.map(n => ({ text: String(n), callback_data: `epw_${id}_${n}` })), botonCerrar()] }
+    });
+    return undefined;
+  }
+
+  // ----- Callbacks y texto -----
+
+  async function manejarCallback(cb, chatId, data) {
+    const m = /^ep([a-z])_(.+)$/.exec(data);
+    if (!m) return false;
+    if (!esChatAutorizado(chatId)) {
+      await responderCallback(cb.id, { text: 'No autorizado' });
+      return true;
+    }
+    const messageId = cb.message.message_id;
+    const [, tipo, resto] = m;
+    await responderCallback(cb.id, {});
+    try {
+      const [a, b] = resto.split('_');
+      const id = Number(a);
+      switch (tipo) {
+        case 'r': {
+          let cargaId = id;
+          if (!cargaId) cargaId = (await cargasEnEspera())[0]?.id;
+          if (!cargaId) return (await editar('No hay nada pendiente.', { chat_id: chatId, message_id: messageId }), true);
+          await editar('Empiezo la revisión.', { chat_id: chatId, message_id: messageId });
+          await revisar(chatId, cargaId);
+          break;
+        }
+        case 'l':
+          await editar('Entendido: queda en espera. /pendientes la retoma cuando quieras.', { chat_id: chatId, message_id: messageId });
+          break;
+        case 'o': {
+          const lista = await cargasEnEspera();
+          const activar = !lista.every(c => c.recordatorio);
+          for (const c of lista) await fijarRecordatorio(c.id, activar);
+          await actualizarAviso(chatId);
+          break;
+        }
+        case 'a': await aceptar(chatId, messageId, id); break;
+        case 'f': await aceptar(chatId, messageId, id, { forzarCuota: true }); break;
+        case 'd': await descartarEspera(id); await resolver(chatId, messageId, 'Descartado.'); break;
+        case 'c': await elegirCategoria(chatId, messageId, id); break;
+        case 'k': {
+          const categorias = await listarCategorias();
+          const cat = categorias.find(c => c.id === Number(b));
+          if (cat) await editarEspera(id, { categoria_id: cat.id, categoria: cat.nombre });
+          await mostrar(chatId, messageId, id);
+          break;
+        }
+        case 'u': await elegirCuenta(chatId, messageId, id); break;
+        case 'v': {
+          const cuentas = await listarCuentasConBanco();
+          const cuenta = cuentas.find(c => c.id === Number(b));
+          if (cuenta) await editarEspera(id, { cuenta_id: cuenta.id, cuenta: cuenta.nombre });
+          await mostrar(chatId, messageId, id);
+          break;
+        }
+        case 'b': await mostrar(chatId, messageId, id); break;
+        case 'm':
+          esperandoMonto.set(chatId, id);
+          await editar('Escribe el monto correcto (solo el número, por ejemplo 12500).', { chat_id: chatId, message_id: messageId });
+          break;
+        case 't': await aceptarSinDudas(chatId, messageId, id); break;
+        case 'y': await yaPague(chatId, messageId, id); break;
+        case 'n': await aunNo(chatId, messageId, id); break;
+        case 'z': await corregir(chatId, messageId, id); break;
+        case 'w': {
+          const mov = await obtenerEspera(id);
+          const compra = mov?.compra_cuota_id ? await fijarCuotasPagadas(mov.compra_cuota_id, Number(b)) : null;
+          await descartarEspera(id);
+          await resolver(chatId, messageId, compra ? `Listo: ${compra.alias} queda con ${compra.cuotas_pagadas} pagadas.` : 'No encontré la compra.');
+          break;
+        }
+        default:
+          return false;
+      }
+    } catch (error) {
+      await editar(describirError(error, 'resolver', 'el movimiento').usuario, { chat_id: chatId, message_id: messageId });
+    }
+    return true;
+  }
+
+  /** El monto nuevo que se escribe en el chat */
+  async function manejarTexto(msg) {
+    const chatId = msg.chat.id;
+    const id = esperandoMonto.get(chatId);
+    if (!id || !msg.text) return false;
+    esperandoMonto.delete(chatId);
+    const numero = Number(msg.text.replace(/[^\d]/g, ''));
+    if (!Number.isFinite(numero) || numero <= 0) {
+      await enviar(chatId, 'No entendí ese monto. Toca «Editar monto» de nuevo.');
+      return true;
+    }
+    await editarEspera(id, { monto: numero });
+    const m = await obtenerEspera(id);
+    const todos = m?.carga_id ? (await obtenerCarga(m.carga_id)).movimientos : [m];
+    const indice = todos.findIndex(x => x.id === id) + 1;
+    await conVencimiento(chatId, textoMovimiento(m, { indice, total: todos.length }, esc), tecladoMovimiento(m, m.carga_id));
+    return true;
+  }
+
+  /** /pendientes: retoma la revisión */
+  async function pendientes(chatId) {
+    const lista = await cargasEnEspera();
+    if (lista.length === 0) {
+      await enviar(chatId, 'No tienes cargas pendientes.', { reply_markup: { inline_keyboard: [botonCerrar()] } });
+      return;
+    }
+    if (lista.length === 1) return revisar(chatId, lista[0].id);
+    await enviar(chatId, textoAviso(lista, Date.now(), esc), { reply_markup: { inline_keyboard: tecladoAviso(lista, lista.every(c => c.recordatorio)) } });
+    return undefined;
+  }
+
+  /** /cancelar (cancelarTodo): detiene la revisión y deja lo que falta en espera */
+  async function cancelarFlujo(chatId) {
+    let n = 0;
+    if (esperandoMonto.delete(chatId)) n++;
+    const sesion = revisiones.get(chatId);
+    if (sesion) {
+      revisiones.delete(chatId);
+      const carga = await obtenerCarga(sesion.cargaId);
+      if (carga?.estado === 'resolviendo') await fijarEstadoCarga(sesion.cargaId, 'en_espera');
+      n++;
+    }
+    return n;
+  }
+
+  // ----- Recordatorios -----
+
+  async function tic() {
+    const chatId = chatPrincipal();
+    if (!chatId) return;
+    const hoy = fechaHoySantiago();
+    // 1. Recordatorio diario de las 20:00: una vez al día, con el texto actualizado
+    if (horaSantiago() >= HORA_RECORDATORIO) {
+      const lista = (await cargasEnEspera()).filter(c => c.recordatorio && c.ultimo_recordatorio !== hoy && c.estado === 'en_espera');
+      if (lista.length > 0) {
+        await marcarRecordatorioEnviado(lista.map(c => c.id), hoy);
+        await actualizarAviso(chatId);
+      }
+    }
+    // 2. Cuotas de cartolas sin vencer que ya vencieron: se vuelve a preguntar una sola vez
+    for (const m of await vencidosPorPreguntar(hoy)) {
+      await marcarRepreguntado(m.id);
+      const texto = (await textoSinVencer(m)).replace('aún no vence', 'ya venció');
+      await conVencimiento(chatId, `${esc(texto)}`, tecladoMovimiento(m, m.carga_id ?? 0));
+    }
+  }
+
+  function iniciar() {
+    registrarAlTerminar((carga) => avisar(carga));
+    registrarCancelador(async () => {
+      const chatId = chatPrincipal();
+      if (chatId) await cancelarFlujo(chatId);
+    });
+    const temporizador = setInterval(() => tic().catch(error => registro(`recordatorio fallido (${error.code ?? error.name})`)), 5 * 60 * 1000);
+    temporizador.unref?.();
+  }
+
+  function configurarComandos() {
+    bot.onText(/^\/pendientes(?:@\w+)?\s*$/i, async (msg) => {
+      const chatId = msg.chat.id;
+      if (!esChatAutorizado(chatId)) {
+        await enviar(chatId, 'No estás autorizado para usar este bot.');
+        return;
+      }
+      try {
+        await pendientes(chatId);
+      } catch (error) {
+        await enviar(chatId, describirError(error, 'consultar', 'las cargas pendientes').usuario);
+      }
+    });
+  }
+
+  return { configurarComandos, manejarCallback, manejarTexto, cancelarFlujo, iniciar, avisar, tic, nombreDeMes };
+}
