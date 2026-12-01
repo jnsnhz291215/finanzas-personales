@@ -113,6 +113,11 @@ export async function analizarLote(archivos, textos = [], { hoy = fechaHoySantia
       }
       res.banco = analisis.banco ?? null;
       res.cantidad = analisis.movimientos.length;
+      // Para registrar la cartola al aceptar sus movimientos (cuándo vence y a qué cuota corresponde cada pago)
+      res.hash = hash;
+      res.esEstadoTarjeta = Boolean(analisis.esEstadoTarjeta);
+      res.vencimiento = analisis.vencimiento ?? null;
+      res.facturacion = analisis.facturacion ?? null;
 
       // La cuenta: por los dígitos del archivo y los del texto, y si no por el banco
       const digitos = [...deTexto, ...(analisis.ultimos4 ?? [])];
@@ -175,7 +180,8 @@ export async function analizarLote(archivos, textos = [], { hoy = fechaHoySantia
           archivo: archivo.nombre,
           motivo_codigo: motivo.codigo,
           motivo: motivo.texto,
-          vence: motivo.codigo === 'cartola_sin_vencer' ? adelantada.vence : null
+          // El vencimiento de su cartola (de tarjeta de crédito): separa las cuotas facturadas vencidas de las que aún no vencen
+          vence: motivo.codigo === 'cartola_sin_vencer' ? adelantada.vence : (analisis.esEstadoTarjeta ? (analisis.vencimiento ?? null) : null)
         });
       }
     } catch (error) {

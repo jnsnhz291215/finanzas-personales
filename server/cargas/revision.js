@@ -12,6 +12,7 @@
 
 import { glosaNormalizada, glosaVisible, fragmentoParaRegla } from '../reglasCartola.js';
 import { filaEspera, obtenerEspera, editarEspera, aceptarEspera, descartarEspera } from './cargas.js';
+import { resumirCuotas } from './resumenCuotas.js';
 
 async function consulta() {
   return (await import('../db.js')).query;
@@ -204,9 +205,22 @@ export async function accionMasiva({ accion, ids, categoriaId = null, cuentaId =
   return salida;
 }
 
+/**
+ * La revisión de la app en dos secciones, igual que en Telegram: las compras en cuotas (una línea por compra) y todo lo demás (otros cobros, en el orden de la
+ * revisión). `items` es la lista completa de siempre.
+ */
+export async function listarSecciones() {
+  const pendientes = await pendientesDeTodas();
+  const { compras, restantes } = await resumirCuotas(pendientes);
+  return { items: tabla(ordenarYAgrupar(pendientes)), cuotas: compras, otros: tabla(ordenarYAgrupar(restantes)) };
+}
+
 /** La lista para la tabla de la app: un elemento por grupo o movimiento, en el orden de la revisión */
 export async function listarParaTabla() {
-  const items = ordenarYAgrupar(await pendientesDeTodas());
+  return tabla(ordenarYAgrupar(await pendientesDeTodas()));
+}
+
+function tabla(items) {
   return items.map(it => {
     const r = it.representante;
     const fechas = it.movimientos.map(m => m.fecha).sort();

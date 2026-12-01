@@ -590,7 +590,9 @@ function migrarCargosCartola(database) {
 
 function migrarPeriodoArchivos(database) {
   const columnas = database.prepare('PRAGMA table_info(archivos_importados)').all().map(c => c.name);
-  for (const [nombre, tipo] of [['periodo_desde', 'TEXT'], ['periodo_hasta', 'TEXT'], ['cargos_leidos', 'INTEGER'], ['marcados_mios', 'INTEGER'], ['ignorados', 'INTEGER']]) {
+  for (const [nombre, tipo] of [['periodo_desde', 'TEXT'], ['periodo_hasta', 'TEXT'], ['cargos_leidos', 'INTEGER'], ['marcados_mios', 'INTEGER'], ['ignorados', 'INTEGER'],
+    // El vencimiento y la facturación de una cartola de tarjeta de crédito y su pago (la transferencia del total o una confirmación a mano)
+    ['vencimiento', 'TEXT'], ['facturacion', 'TEXT'], ['total_facturado', 'REAL'], ['pago_movimiento_id', 'INTEGER'], ['pago_fecha', 'TEXT'], ['pago_origen', 'TEXT']]) {
     if (!columnas.includes(nombre)) database.exec(`ALTER TABLE archivos_importados ADD COLUMN ${nombre} ${tipo}`);
   }
 }

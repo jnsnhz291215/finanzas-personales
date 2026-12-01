@@ -216,9 +216,17 @@ class Compra {
     required this.seDebe,
     required this.terminada,
     this.grupoId,
+    this.deCartola = false,
+    this.cuotasDetalle = const [],
   });
 
   final int id;
+
+  /// ¿Sale de las cartolas de una tarjeta de crédito? Entonces cada cuota tiene su estado y el contador sigue los pagos encontrados.
+  final bool deCartola;
+
+  /// El estado de cada cuota: pagada, facturada sin vencer, facturada impaga, futura o sin cartola.
+  final List<CuotaDetalle> cuotasDetalle;
 
   /// El nombre con que se muestra (nombre_mostrar o, si no hay, el real).
   final String nombre;
@@ -247,7 +255,49 @@ class Compra {
         seDebe: _num(j['se_debe']),
         terminada: j['terminada'] == true,
         grupoId: j['grupo_id'] == null ? null : _int(j['grupo_id']),
+        deCartola: j['de_cartola'] == true,
+        cuotasDetalle: _lista(j['cuotas_detalle']).map(CuotaDetalle.fromJson).toList(),
       );
+}
+
+/// El estado de una cuota de un pago por partes.
+class CuotaDetalle {
+  const CuotaDetalle({required this.numero, required this.estado, this.fechaCargo, this.vencimiento, this.pagoFecha, this.pagoMovimientoId, this.pagoOrigen, this.anterior = false});
+
+  final int numero;
+
+  /// 'pagada' | 'facturada_sin_vencer' | 'facturada_impaga' | 'futura' | 'sin_cartola'
+  final String estado;
+  final String? fechaCargo;
+  final String? vencimiento;
+  final String? pagoFecha;
+  final int? pagoMovimientoId;
+  final String? pagoOrigen;
+
+  /// Se pagó antes de la primera cartola cargada.
+  final bool anterior;
+
+  String get etiqueta => switch (estado) {
+        'pagada' => 'Pagada',
+        'facturada_sin_vencer' => 'Facturada, sin vencer',
+        'facturada_impaga' => 'Facturada, impaga',
+        'sin_cartola' => 'Sin cartola',
+        _ => 'Futura',
+      };
+
+  factory CuotaDetalle.fromJson(Map<String, dynamic> j) {
+    final pago = j['pago'] is Map ? Map<String, dynamic>.from(j['pago'] as Map) : const <String, dynamic>{};
+    return CuotaDetalle(
+      numero: _int(j['numero']),
+      estado: _txt(j['estado']) ?? 'futura',
+      fechaCargo: _txt(j['fecha_cargo']),
+      vencimiento: _txt(j['vencimiento']),
+      pagoFecha: _txt(pago['fecha']),
+      pagoMovimientoId: pago['movimiento_id'] == null ? null : _int(pago['movimiento_id']),
+      pagoOrigen: _txt(pago['origen']),
+      anterior: j['anterior'] == true,
+    );
+  }
 }
 
 class GrupoCuotas {
@@ -966,6 +1016,94 @@ class Sincronizacion {
         hasta: _txt(j['hasta']),
         resumen: j['resumen'] is Map ? Map<String, dynamic>.from(j['resumen'] as Map) : const {},
         problemas: _lista(j['problemas']).map(ProblemaSync.fromJson).toList(),
+      );
+}
+
+/// Lo que espera revisión, en las dos secciones de «Revisar en espera».
+class EnEspera {
+  const EnEspera({required this.items, required this.cuotas, required this.otros});
+
+  /// Todo, en el orden de siempre.
+  final List<ItemEnEspera> items;
+
+  /// Compras en cuotas: una por compra.
+  final List<CompraEnEspera> cuotas;
+
+  /// Otros cobros: todo lo que no es una cuota.
+  final List<ItemEnEspera> otros;
+
+  bool get vacio => items.isEmpty && cuotas.isEmpty;
+
+  factory EnEspera.fromJson(Map<String, dynamic> j) => EnEspera(
+        items: _lista(j['items']).map(ItemEnEspera.fromJson).toList(),
+        cuotas: _lista(j['cuotas']).map(CompraEnEspera.fromJson).toList(),
+        otros: _lista(j['otros']).map(ItemEnEspera.fromJson).toList(),
+      );
+}
+
+/// Una cuota en espera de una compra.
+class CuotaEnEspera {
+  const CuotaEnEspera({required this.id, required this.numero, required this.fecha, required this.monto, this.vence, this.estado});
+
+  final int id;
+  final int numero;
+  final String fecha;
+  final String? vence;
+  final num monto;
+  final String? estado;
+
+  factory CuotaEnEspera.fromJson(Map<String, dynamic> j) => CuotaEnEspera(
+        id: _int(j['id']),
+        numero: _int(j['numero']),
+        fecha: _txt(j['fecha']) ?? '',
+        vence: _txt(j['vence']),
+        monto: _num(j['monto']),
+        estado: _txt(j['estado']),
+      );
+}
+
+/// Una compra en cuotas detectada en lo que está en espera (comercio + valor de la cuota + total de cuotas).
+class CompraEnEspera {
+  const CompraEnEspera({
+    required this.clave,
+    required this.nombre,
+    required this.montoCuota,
+    required this.totalCuotas,
+    required this.ids,
+    required this.facturadas,
+    required this.linea,
+    this.cuenta,
+    this.faltantes = const [],
+    this.sinVencer = 0,
+    this.pendientes = const [],
+  });
+
+  final String clave;
+  final String nombre;
+  final num montoCuota;
+  final int totalCuotas;
+  final String? cuenta;
+  final List<int> ids;
+  final int facturadas;
+  final List<int> faltantes;
+  final int sinVencer;
+  final List<CuotaEnEspera> pendientes;
+
+  /// La frase lista: «Apple, cuota de $X, 7 de 12 facturadas; la de noviembre está facturada pero todavía no vence...»
+  final String linea;
+
+  factory CompraEnEspera.fromJson(Map<String, dynamic> j) => CompraEnEspera(
+        clave: _txt(j['clave']) ?? '',
+        nombre: _txt(j['nombre']) ?? '',
+        montoCuota: _num(j['monto_cuota']),
+        totalCuotas: _int(j['total_cuotas']),
+        cuenta: _txt(j['cuenta']),
+        ids: (j['ids'] is List ? (j['ids'] as List) : const []).map((e) => _int(e)).toList(),
+        facturadas: _int(j['facturadas']),
+        faltantes: (j['faltantes'] is List ? (j['faltantes'] as List) : const []).map((e) => _int(e)).toList(),
+        sinVencer: j['sin_vencer'] is List ? (j['sin_vencer'] as List).length : 0,
+        pendientes: _lista(j['pendientes']).map(CuotaEnEspera.fromJson).toList(),
+        linea: _txt(j['linea']) ?? '',
       );
 }
 

@@ -15,6 +15,7 @@ import { insertarMovimiento } from '../movimientosDominio.js';
 import { resolverTipos } from '../tiposMovimiento.js';
 import { tipoMovimientoDeCartola } from '../reglasCartola.js';
 import { registrarCuotasDeCartola } from '../cuotasDeCartola.js';
+import { registrarArchivoDeCarga, marcarOrigen } from './archivoDeCarga.js';
 import { registrarPagoCuota, obtenerCompra, fijarCuotasPagadas } from '../cuotas.js';
 import { evaluarNumeroCuota } from '../telegram/terceros.js';
 
@@ -354,6 +355,9 @@ export async function aceptarEspera(id, { forzarCuota = false, cuotasFaltan = nu
     });
     // Si la cartola aún no vence, la cuota que trae no cuenta como pagada (salvo que se haya confirmado que ya se pagó)
     const sinVencer = m.motivo_codigo === 'cartola_sin_vencer' && !forzarCuota;
+    // La cartola de donde viene: así la cuota sabe cuándo vence su cartola y si ya se pagó
+    const origen = await registrarArchivoDeCarga(m.carga_id, m.archivo, m.cuenta_id).catch(() => null);
+    if (origen) await marcarOrigen(movimientoId, origen.ruta_archivo);
     await registrarCuotasDeCartola({
       cuenta, sinVencer, movimientos: [{ id: movimientoId, fecha: m.fecha, descripcion: m.descripcion, monto: m.monto, tipo: m.tipo, cuota: { actual: m.cuota.numero, total: m.cuota.total } }]
     });
@@ -380,6 +384,10 @@ export async function aceptarEspera(id, { forzarCuota = false, cuotasFaltan = nu
       cuenta_id: m.cuenta_id, fecha: m.fecha, descripcion: m.descripcion, monto: m.monto, tipo: m.tipo,
       tipo_movimiento: tipoMovimiento, categoria_id: m.categoria_id
     });
+  }
+  if (esTarjetaCredito && m.carga_id && m.archivo) {
+    const origen = await registrarArchivoDeCarga(m.carga_id, m.archivo, m.cuenta_id).catch(() => null);
+    if (origen) await marcarOrigen(movimientoId, origen.ruta_archivo);
   }
   await marcar(id, 'aceptado', { movimientoId });
   await cerrarSiCompleta(m.carga_id);
@@ -428,7 +436,13 @@ export async function cerrarSiCompleta(cargaId) {
   const [filas] = await query(`SELECT estado FROM cargas WHERE id = ?`, [cargaId]);
   if (!filas[0] || ['cancelada', 'error'].includes(filas[0].estado)) return null;
   const pendientes = (await movimientosPendientes(cargaId)).length;
-  if (pendientes === 0) await query(`UPDATE cargas SET estado = 'terminada', actualizada = ? WHERE id = ?`, [Date.now(), cargaId]);
+  if (pendientes === 0) {
+    await query(`UPDATE cargas SET estado = 'terminada', actualizada = ? WHERE id = ?`, [Date.now(), cargaId]);
+    // Al terminar de cargar, se busca el pago de cada cartola de crédito (por ejemplo, en la cartola de la cuenta desde donde se paga). Sin esperar.
+    if (filas[0].estado !== 'terminada') {
+      import('../sincronizacion.js').then(s => s.buscarPagosDeCartolasCargadas()).catch(error => console.error('Error al buscar pagos de cartolas:', error.code ?? error.name));
+    }
+  }
   return pendientes;
 }
 

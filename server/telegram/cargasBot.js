@@ -7,6 +7,9 @@
  * ept_<carga> aceptar todos los que quedan sin dudas · epy_<mov> «sí, ya la pagué» · epn_<mov> «no, aún no» · epz_<mov> corregir cuántas van pagadas ·
  * epw_<mov>_<n> elegir cuántas · epq_<mov>_<cargo> elegir el cargo que paga la cartola ·
  * eps_<mov> saltar una cartola adelantada · epx_<mov> buscar su pago ahora.
+ * Por bloques (el número es la carga): epC confirmar todas las compras en cuotas · epV revisar una por una · epN ninguna es mía (pregunta) · epD sí, descartarlas · epW volver ·
+ * epO sí, todos (otros cobros) · epU revisar uno por uno · epM marcar cuáles no · epK_<carga>_<n> marcar/desmarcar la fila n · epG listo (descarta lo marcado y acepta el resto) ·
+ * epP_<carga>_<página> cambiar de página (30 líneas por página, en el mismo mensaje).
  * Grupos (la misma glosa y cuenta): epe_<rep> aceptar todos · epg_<rep> cambiar categoría · epi_<rep>_<cat> elegir categoría · epj_<rep> ver uno por uno ·
  * epp_<rep> descartar todos · epR_<mov>_<cat> recordar la categoría para esa glosa (crea una regla).
  * Toda la revisión ocurre en UN solo mensaje que se edita (editMessageText) con un contador; no se manda un «Aceptado» por cada uno.
@@ -20,7 +23,8 @@ import { listarCategorias, listarCuentasConBanco } from '../gestion.js';
 import { obtenerCompra, fijarCuotasPagadas } from '../cuotas.js';
 import { fechaDMA, textoPreguntaSinVencer, nombreDeMes } from '../cartolaAdelantada.js';
 import { glosaVisible } from '../reglasCartola.js';
-import { pendientesDeTodas, ordenarYAgrupar, aceptarSinDudas, textoResultadoSinDudas, recordarRegla, claveDeGrupo, esDudaReal, razonDeDuda } from '../cargas/revision.js';
+import { resumirCuotas, agruparOtrosCobros } from '../cargas/resumenCuotas.js';
+import { pendientesDeTodas, ordenarYAgrupar, esFlujoEspecial, aceptarSinDudas, textoResultadoSinDudas, recordarRegla, claveDeGrupo, esDudaReal, razonDeDuda } from '../cargas/revision.js';
 import {
   cargasEnEspera, obtenerCarga, movimientosPendientes, obtenerEspera, editarEspera, aceptarEspera, descartarEspera, guardarDatosEspera, posponerHastaVencer, fijarEstadoCarga, cerrarSiCompleta,
   guardarAviso, fijarRecordatorio, marcarRecordatorioEnviado, vencidosPorPreguntar, marcarRepreguntado, registrarAlTerminar, registrarCancelador
@@ -188,6 +192,91 @@ export function tecladoGrupo(grupo, cargaId, { recordar = null } = {}) {
 }
 
 // ---------------------------------------------------------------------------
+// Revisión por bloques: compras en cuotas y otros cobros
+// ---------------------------------------------------------------------------
+
+/** Cuántas líneas caben en una página del mensaje «¿Estos cobros son correctos?» */
+export const LINEAS_POR_PAGINA = 30;
+const MAX_COMPRAS_EN_MENSAJE = 25;
+
+/** El mensaje con todas las compras en cuotas detectadas, una línea por compra */
+export function textoResumenCuotas(compras, { encabezado = null, nota = null } = {}, esc = (t) => t) {
+  const cuotas = compras.reduce((s, c) => s + c.n, 0);
+  const visibles = compras.slice(0, MAX_COMPRAS_EN_MENSAJE);
+  return [
+    ...(encabezado ? [encabezado] : []),
+    `<b>Compras en cuotas</b> · ${compras.length} ${compras.length === 1 ? 'compra' : 'compras'}, ${cuotas} ${cuotas === 1 ? 'cuota' : 'cuotas'} en esta carga`,
+    '',
+    ...visibles.map(c => `• ${esc(c.linea)}.`),
+    ...(compras.length > visibles.length ? [`… y ${compras.length - visibles.length} más.`] : []),
+    '',
+    '¿Son tuyas? Al confirmar creo o actualizo sus pagos por partes.',
+    ...(nota ? [`<i>${esc(nota)}</i>`] : [])
+  ].join('\n');
+}
+
+export function tecladoResumenCuotas(cargaId) {
+  return [
+    [{ text: 'Confirmar todas', callback_data: `epC_${cargaId ?? 0}` }],
+    [{ text: 'Revisar una por una', callback_data: `epV_${cargaId ?? 0}` }, { text: 'Ninguna es mía', callback_data: `epN_${cargaId ?? 0}` }],
+    botonCerrar()
+  ];
+}
+
+/** Las páginas de una lista de grupos (30 líneas cada una) */
+export function paginar(lista, porPagina = LINEAS_POR_PAGINA) {
+  const paginas = [];
+  for (let i = 0; i < lista.length; i += porPagina) paginas.push(lista.slice(i, i + porPagina));
+  return paginas.length > 0 ? paginas : [[]];
+}
+
+/** El mensaje «¿Estos cobros son correctos? ¿Son tuyos?», con los cobros agrupados por glosa normalizada (cantidad y total) */
+export function textoOtrosCobros(grupos, { pagina = 0, marcados = new Set(), modoMarcar = false, conDudas = 0, nota = null } = {}, esc = (t) => t) {
+  const paginas = paginar(grupos);
+  const p = Math.min(Math.max(0, pagina), paginas.length - 1);
+  const cobros = grupos.reduce((s, g) => s + g.n, 0);
+  const total = grupos.reduce((s, g) => s + (g.tipo === 'abono' ? -g.total : g.total), 0);
+  const lineas = paginas[p].map((g, i) => {
+    const num = p * LINEAS_POR_PAGINA + i + 1;
+    const marca = marcados.has(g.clave) ? '✗ ' : '';
+    return `${marca}${num}. ${esc(g.glosa)} · ${g.n} ${g.n === 1 ? 'cobro' : 'cobros'} · ${g.tipo === 'abono' ? '+' : ''}${dinero(g.total)}${g.cuenta ? ` · ${esc(g.cuenta)}` : ''}`;
+  });
+  return [
+    `<b>¿Estos cobros son correctos? ¿Son tuyos?</b>`,
+    `${cobros} ${cobros === 1 ? 'cobro' : 'cobros'} en ${grupos.length} ${grupos.length === 1 ? 'glosa' : 'glosas'} · ${dinero(total)}${paginas.length > 1 ? ` · página ${p + 1} de ${paginas.length}` : ''}`,
+    '',
+    ...lineas,
+    ...(modoMarcar ? ['', 'Toca el número de los que NO son tuyos (✗); después «Listo».'] : []),
+    ...(conDudas > 0 ? ['', `<i>Hay ${conDudas} con dudas (duplicado, cuenta incierta...): esos los reviso después uno por uno.</i>`] : []),
+    ...(nota ? [`<i>${esc(nota)}</i>`] : [])
+  ].join('\n');
+}
+
+export function tecladoOtrosCobros(grupos, cargaId, { pagina = 0, modoMarcar = false, marcados = new Set() } = {}) {
+  const id = cargaId ?? 0;
+  const paginas = paginar(grupos);
+  const p = Math.min(Math.max(0, pagina), paginas.length - 1);
+  const filas = [];
+  if (modoMarcar) {
+    const numeros = paginas[p].map((g, i) => ({ text: `${marcados.has(g.clave) ? '✗ ' : ''}${p * LINEAS_POR_PAGINA + i + 1}`, callback_data: `epK_${id}_${p * LINEAS_POR_PAGINA + i}` }));
+    for (let i = 0; i < numeros.length; i += 6) filas.push(numeros.slice(i, i + 6));
+  }
+  if (paginas.length > 1) {
+    filas.push([
+      ...(p > 0 ? [{ text: 'Anterior', callback_data: `epP_${id}_${p - 1}` }] : []),
+      ...(p < paginas.length - 1 ? [{ text: 'Siguiente', callback_data: `epP_${id}_${p + 1}` }] : [])
+    ]);
+  }
+  if (modoMarcar) filas.push([{ text: marcados.size > 0 ? `Listo: descartar ${marcados.size} y aceptar el resto` : 'Listo: aceptar todos', callback_data: `epG_${id}` }]);
+  else {
+    filas.push([{ text: 'Sí, todos', callback_data: `epO_${id}` }]);
+    filas.push([{ text: 'Revisar uno por uno', callback_data: `epU_${id}` }, { text: 'Marcar cuáles no', callback_data: `epM_${id}` }]);
+  }
+  filas.push(botonCerrar());
+  return filas;
+}
+
+// ---------------------------------------------------------------------------
 // Módulo
 // ---------------------------------------------------------------------------
 
@@ -261,9 +350,10 @@ export function crearCargasBot(ctx) {
   // ----- Revisión: un solo mensaje que se edita, con un contador -----
 
   /** La sesión de revisión del chat: { cargaId, messageId, total, nota, sinAgrupar, recordar } */
-  async function abrirSesion(chatId, cargaId, messageId = null) {
+  async function abrirSesion(chatId, cargaId, messageId = null, etapa = 'detalle') {
     const pendientes = await pendientesDeTodas({ cargaId });
-    const sesion = { cargaId, messageId, total: pendientes.length, nota: null, sinAgrupar: new Set(), recordar: null };
+    // etapa: 'cuotas' (el resumen de compras en cuotas) -> 'otros' (los demás cobros, agrupados) -> 'detalle' (uno por uno o por grupo, lo que quede)
+    const sesion = { cargaId, messageId, total: pendientes.length, nota: null, sinAgrupar: new Set(), recordar: null, etapa, pagina: 0, marcar: false, marcados: new Set() };
     revisiones.set(chatId, sesion);
     return sesion;
   }
@@ -274,7 +364,7 @@ export function crearCargasBot(ctx) {
       await enviar(chatId, 'Esa carga ya no está pendiente.');
       return;
     }
-    await abrirSesion(chatId, cargaId);
+    await abrirSesion(chatId, cargaId, null, 'cuotas');
     if (carga.estado === 'en_espera') await fijarEstadoCarga(cargaId, 'resolviendo');
     registro(`revisión de la carga ${cargaId}`);
     await avanzar(chatId);
@@ -329,6 +419,8 @@ export function crearCargasBot(ctx) {
       return;
     }
 
+    if (!enfocar && sesion.etapa !== 'detalle' && await pintarEtapa(chatId, sesion, pendientes, lineaNota)) return;
+
     const items = ordenarYAgrupar(pendientes, { sinAgrupar: sesion.sinAgrupar });
     const it = (enfocar ? items.find(x => x.ids.includes(Number(enfocar))) : null) ?? items[0];
     const recordar = sesion.recordar && it.ids.includes(sesion.recordar.id) ? sesion.recordar.cat : null;
@@ -338,6 +430,110 @@ export function crearCargasBot(ctx) {
     } else {
       await pintar(chatId, sesion, `${textoMovimiento(it.representante, { encabezado }, esc)}${lineaNota}`, tecladoMovimiento(it.representante, sesion.cargaId, { recordar }));
     }
+  }
+
+  // ----- Etapas: compras en cuotas y otros cobros, por bloques -----
+
+  /** Los cobros que se revisan en bloque en la etapa «otros»: ni cuotas de tarjeta, ni flujos especiales, ni dudas reales */
+  async function cobrosEnBloque(pendientes) {
+    const { restantes } = await resumirCuotas(pendientes);
+    const libres = restantes.filter(m => !esFlujoEspecial(m));
+    return { sinDudas: libres.filter(m => !esDudaReal(m)), conDudas: libres.filter(esDudaReal).length };
+  }
+
+  /** Pinta el mensaje de la etapa actual; false si ya no hay nada que mostrar en ella (y pasa a la siguiente) */
+  async function pintarEtapa(chatId, sesion, pendientes, lineaNota) {
+    if (sesion.etapa === 'cuotas') {
+      const { compras } = await resumirCuotas(pendientes);
+      if (compras.length > 0) {
+        sesion.compras = compras;
+        const cuerpo = textoResumenCuotas(compras, { nota: sesion.nota }, esc);
+        await pintar(chatId, sesion, cuerpo, tecladoResumenCuotas(sesion.cargaId));
+        return true;
+      }
+      sesion.etapa = 'otros';
+    }
+    if (sesion.etapa === 'otros') {
+      const { sinDudas, conDudas } = await cobrosEnBloque(pendientes);
+      if (sinDudas.length > 0) {
+        const grupos = agruparOtrosCobros(sinDudas, { glosaVisible, claveDeGrupo, esDudaReal });
+        sesion.grupos = grupos;
+        sesion.pagina = Math.min(sesion.pagina ?? 0, paginar(grupos).length - 1);
+        await pintar(chatId, sesion, textoOtrosCobros(grupos, { pagina: sesion.pagina, marcados: sesion.marcados, modoMarcar: sesion.marcar, conDudas, nota: sesion.nota }, esc),
+          tecladoOtrosCobros(grupos, sesion.cargaId, { pagina: sesion.pagina, modoMarcar: sesion.marcar, marcados: sesion.marcados }));
+        return true;
+      }
+      sesion.etapa = 'detalle';
+    }
+    return false;
+  }
+
+  /** Cierra el mensaje de una etapa (sin botones) y pasa a la siguiente en un mensaje nuevo */
+  async function pasarA(chatId, sesion, etapa, textoCierre) {
+    if (sesion.messageId && textoCierre) await editar(textoCierre, { chat_id: chatId, message_id: sesion.messageId, reply_markup: { inline_keyboard: [] } });
+    sesion.messageId = null;
+    sesion.etapa = etapa;
+    sesion.nota = null;
+    sesion.pagina = 0;
+    sesion.marcar = false;
+    sesion.marcados = new Set();
+    await avanzar(chatId);
+  }
+
+  /** «Confirmar todas»: acepta las cuotas de todas las compras detectadas (crea o actualiza sus pagos por partes) y busca el pago de sus cartolas */
+  async function confirmarCuotas(chatId, cargaId) {
+    const sesion = revisiones.get(chatId);
+    const { compras } = await resumirCuotas(await pendientesDeTodas({ cargaId: cargaId || null }));
+    let aceptadas = 0;
+    let fallidas = 0;
+    for (const c of compras) {
+      for (const id of c.ids) {
+        const r = await aceptarEspera(id, { forzarCuota: true });
+        if (r.ok) aceptadas++;
+        else fallidas++;
+      }
+    }
+    const creadas = compras.filter(c => !c.compra_id).length;
+    let pagos = '';
+    try {
+      const sincro = await import('../sincronizacion.js');
+      const r = await sincro.buscarPagosDeCartolasCargadas?.();
+      if (r?.texto) pagos = ` ${r.texto}`;
+    } catch (error) {
+      registro(`búsqueda de pagos fallida (${error.code ?? error.name})`);
+    }
+    const texto = `<b>Compras en cuotas</b>: confirmé ${aceptadas} ${aceptadas === 1 ? 'cuota' : 'cuotas'} de ${compras.length} ${compras.length === 1 ? 'compra' : 'compras'} (${creadas} ${creadas === 1 ? 'nueva' : 'nuevas'}, ${compras.length - creadas} ya existían).${fallidas ? ` No pude con ${fallidas}: quedan para revisar.` : ''}${esc(pagos)}`;
+    if (sesion) await pasarA(chatId, sesion, 'otros', texto);
+  }
+
+  /** «Ninguna es mía»: descarta todas las cuotas detectadas (después de confirmarlo) */
+  async function descartarCuotas(chatId, cargaId) {
+    const sesion = revisiones.get(chatId);
+    const { compras } = await resumirCuotas(await pendientesDeTodas({ cargaId: cargaId || null }));
+    let n = 0;
+    for (const c of compras) for (const id of c.ids) { await descartarEspera(id); n++; }
+    if (sesion) await pasarA(chatId, sesion, 'otros', `<b>Compras en cuotas</b>: descarté ${n} ${n === 1 ? 'cuota' : 'cuotas'} (no eran tuyas).`);
+  }
+
+  /** «Sí, todos» / «Listo» de los otros cobros: acepta los no marcados y descarta los marcados */
+  async function resolverOtros(chatId, cargaId) {
+    const sesion = revisiones.get(chatId);
+    const { sinDudas } = await cobrosEnBloque(await pendientesDeTodas({ cargaId: cargaId || null }));
+    const grupos = agruparOtrosCobros(sinDudas, { glosaVisible, claveDeGrupo, esDudaReal });
+    let aceptados = 0;
+    let descartados = 0;
+    let quedan = 0;
+    for (const g of grupos) {
+      const descartar = sesion?.marcados?.has(g.clave);
+      for (const id of g.ids) {
+        if (descartar) { await descartarEspera(id); descartados++; continue; }
+        const r = await aceptarEspera(id);
+        if (r.ok) aceptados++;
+        else quedan++;
+      }
+    }
+    const texto = `<b>Otros cobros</b>: acepté ${aceptados}${descartados ? `, descarté ${descartados}` : ''}${quedan ? `; quedan ${quedan} para revisar uno por uno` : ''}.`;
+    if (sesion) await pasarA(chatId, sesion, 'detalle', texto);
   }
 
   /** Lo que se resolvió: se sigue con lo que viene. Un «Aceptado» o «Descartado» suelto no se manda: el contador ya lo dice. */
@@ -466,10 +662,56 @@ export function crearCargasBot(ctx) {
       const id = Number(a);
       // Un botón de un mensaje viejo (o tras reiniciar el bot): la revisión se retoma desde ese movimiento, en ese mismo mensaje
       if (!['r', 'l', 'o'].includes(tipo) && !revisiones.has(chatId)) {
-        const carga = tipo === 't' ? id : (await obtenerEspera(id))?.carga_id ?? null;
-        await abrirSesion(chatId, carga || null, messageId);
+        const deCarga = 'tCVNDWOUMKGP'.includes(tipo);
+        const carga = deCarga ? id : (await obtenerEspera(id))?.carga_id ?? null;
+        await abrirSesion(chatId, carga || null, messageId, 'CVNDW'.includes(tipo) ? 'cuotas' : 'OUMKGP'.includes(tipo) ? 'otros' : 'detalle');
       }
       switch (tipo) {
+        // Bloques: compras en cuotas (C V N D W) y otros cobros (O U M K G P); el número es la carga
+        case 'C': await confirmarCuotas(chatId, id); break;
+        case 'V': {
+          const sesion = revisiones.get(chatId);
+          if (sesion) { sesion.etapa = 'detalle'; sesion.messageId = messageId; }
+          await avanzar(chatId, '');
+          break;
+        }
+        case 'N': {
+          const cuotas = (await resumirCuotas(await pendientesDeTodas({ cargaId: id || null }))).compras.reduce((s, c) => s + c.n, 0);
+          await editar(`¿Descarto las ${cuotas} cuotas detectadas? No se guardan.`, {
+            chat_id: chatId, message_id: messageId,
+            reply_markup: { inline_keyboard: [[{ text: 'Sí, descartarlas', callback_data: `epD_${id}` }, { text: 'Volver', callback_data: `epW_${id}` }]] }
+          });
+          break;
+        }
+        case 'D': await descartarCuotas(chatId, id); break;
+        case 'W': await avanzar(chatId, ''); break;
+        case 'O': await resolverOtros(chatId, id); break;
+        case 'U': {
+          const sesion = revisiones.get(chatId);
+          if (sesion) { sesion.etapa = 'detalle'; sesion.messageId = messageId; }
+          await avanzar(chatId, '');
+          break;
+        }
+        case 'M': {
+          const sesion = revisiones.get(chatId);
+          if (sesion) { sesion.marcar = true; sesion.marcados = new Set(); }
+          await avanzar(chatId, '');
+          break;
+        }
+        case 'K': {
+          const sesion = revisiones.get(chatId);
+          const g = sesion?.grupos?.[Number(b)];
+          if (g) sesion.marcados.has(g.clave) ? sesion.marcados.delete(g.clave) : sesion.marcados.add(g.clave);
+          await avanzar(chatId, '');
+          break;
+        }
+        case 'G': await resolverOtros(chatId, id); break;
+        case 'P': {
+          const sesion = revisiones.get(chatId);
+          if (sesion) sesion.pagina = Number(b) || 0;
+          await avanzar(chatId, '');
+          break;
+        }
         case 'r': {
           let cargaId = id;
           if (!cargaId) cargaId = (await cargasEnEspera())[0]?.id;

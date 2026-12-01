@@ -2,12 +2,14 @@
  * Las compras en cuotas que traen las cartolas de una tarjeta de crédito se convierten en pagos por partes (modalidad cuota_fija): descripción, valor de la
  * cuota, total de cuotas, cuota actual y tarjeta (compras_cuotas.cuenta_id). La misma compra en varias cartolas (cuota 1, 2, 3...) es UNA sola fila que avanza.
  *
- * El contador de cuotas pagadas toma la cuota de la cartola, salvo en una cartola que todavía no vence (facturada, no pagada): ahí queda en la cuota anterior.
+ * El contador de cuotas pagadas NO es la cuota más alta que se ve: son las cuotas cuya cartola ya tiene su pago registrado (ver estadoCuotas.js). Una cuota
+ * recién leída queda facturada (sin vencer o impaga) hasta que se encuentra el pago de su cartola.
  * Cada movimiento de la cartola queda ligado a su compra (compra_cuota_id y numero_cuota), así no cuenta dos veces en el plan. Sincronizar no recalcula el
  * contador de estas compras (lo mandan las cartolas).
  */
 
-import { cuotaDe, glosaNormalizada, nombreDeCompraDesdeGlosa, mismoValorCuota, cuotasPagadasSegunCartola } from './reglasCartola.js';
+import { cuotaDe, glosaNormalizada, nombreDeCompraDesdeGlosa, mismoValorCuota } from './reglasCartola.js';
+import { recalcularContador } from './estadoCuotas.js';
 import { aliasDisponible } from './cuotas.js';
 
 async function consulta() {
@@ -49,26 +51,18 @@ export async function registrarCuotasDeCartola({ cuenta, movimientos, sinVencer 
       const glosa = glosaNormalizada(m.descripcion);
       if (!glosa) continue;
       const monto = Math.round(Number(m.monto));
-      const pagadas = Math.min(total, cuotasPagadasSegunCartola(actual, { sinVencer }));
 
       let compra = compras.find(c => glosaNormalizada(c.alias_cartola || c.alias) === glosa && Number(c.total_cuotas) === total && mismoValorCuota(c.monto_cuota, monto));
       if (compra) {
-        if (pagadas > Number(compra.cuotas_pagadas)) {
-          await query(
-            'UPDATE compras_cuotas SET cuotas_pagadas = ?, terminada = ?, actualizado_en = CURRENT_TIMESTAMP WHERE id = ?',
-            [pagadas, pagadas >= total ? 1 : 0, compra.id]
-          );
-          compra.cuotas_pagadas = pagadas;
-          salida.actualizadas++;
-        }
+        // La compra ya existía: solo se liga este movimiento; el contador se recalcula abajo
       } else {
         const alias = aliasDisponible(nombreDeCompraDesdeGlosa(m.descripcion), monto, todas.filter(c => String(c.acreedor).toLowerCase() === acreedor.toLowerCase()));
         const [r] = await query(
           `INSERT INTO compras_cuotas (alias, alias_cartola, acreedor, monto_cuota, total_cuotas, cuotas_pagadas, fecha_inicio, terminada, cuenta_id)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [alias, glosa.slice(0, 100), acreedor, monto, total, pagadas, fechaInicioEstimada(m.fecha, actual), pagadas >= total ? 1 : 0, cuenta.id]
+          [alias, glosa.slice(0, 100), acreedor, monto, total, 0, fechaInicioEstimada(m.fecha, actual), 0, cuenta.id]
         );
-        compra = { id: Number(r.insertId), alias, alias_cartola: glosa, acreedor, monto_cuota: monto, total_cuotas: total, cuotas_pagadas: pagadas };
+        compra = { id: Number(r.insertId), alias, alias_cartola: glosa, acreedor, monto_cuota: monto, total_cuotas: total, cuotas_pagadas: 0 };
         compras.push(compra);
         todas.push({ id: compra.id, alias, monto_cuota: monto, acreedor });
         salida.creadas++;
@@ -81,6 +75,11 @@ export async function registrarCuotasDeCartola({ cuenta, movimientos, sinVencer 
       if (Number(lig.affectedRows ?? 0) > 0) {
         salida.ligados++;
         salida.movimientosLigados.push(m.id);
+      }
+      const r2 = await recalcularContador(compra.id);
+      if (r2 && r2.antes !== r2.despues) {
+        compra.cuotas_pagadas = r2.despues;
+        salida.actualizadas++;
       }
     } catch (error) {
       console.error('Error al registrar una cuota de cartola:', error.code ?? error.name);

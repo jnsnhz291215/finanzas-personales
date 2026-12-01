@@ -305,7 +305,7 @@ export function separarDuplicados(movimientos, existentes) {
  * importado. `archivo` es la ruta relativa a la raíz del almacenamiento.
  * Devuelve { importados, registrados: [{ id, fecha, descripcion, monto, tipo }] }.
  */
-export async function registrarImportacion({ archivo, hash, cuentaId, movimientos: todos, resumen = null, sinVencer = false, cuotas = true }) {
+export async function registrarImportacion({ archivo, hash, cuentaId, movimientos: todos, resumen = null, sinVencer = false, cuotas = true, vencimiento = null, facturacion = null }) {
   const { query } = await import('./db.js');
   const path = (await import('path')).default;
   const { tipoMovimientoDeCartola } = await import('./reglasCartola.js');
@@ -362,11 +362,12 @@ export async function registrarImportacion({ archivo, hash, cuentaId, movimiento
   // Registrar archivo importado
   const [registro] = await query(
     `INSERT INTO archivos_importados
-       (nombre_archivo, hash_archivo, cuenta_id, cantidad_movimientos, ruta_archivo, periodo_desde, periodo_hasta, cargos_leidos, marcados_mios, ignorados)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (nombre_archivo, hash_archivo, cuenta_id, cantidad_movimientos, ruta_archivo, periodo_desde, periodo_hasta, cargos_leidos, marcados_mios, ignorados, vencimiento, facturacion)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       path.basename(archivo), hash, cuentaId, registrados.length, archivo,
-      periodo.desde, periodo.hasta, resumen?.cargosLeidos ?? null, resumen?.marcadosMios ?? null, resumen?.ignorados ?? null
+      periodo.desde, periodo.hasta, resumen?.cargosLeidos ?? null, resumen?.marcadosMios ?? null, resumen?.ignorados ?? null,
+      /^\d{4}-\d{2}-\d{2}$/.test(String(vencimiento ?? '')) ? vencimiento : null, /^\d{4}-\d{2}-\d{2}$/.test(String(facturacion ?? '')) ? facturacion : null
     ]
   );
 

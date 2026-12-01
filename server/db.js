@@ -346,7 +346,9 @@ if (MOTOR_ELEGIDO === 'mariadb') {
        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'archivos_importados'`
     );
     const columnas = filas.map(f => f.COLUMN_NAME);
-    for (const [nombre, tipo] of [['periodo_desde', 'DATE'], ['periodo_hasta', 'DATE'], ['cargos_leidos', 'INT'], ['marcados_mios', 'INT'], ['ignorados', 'INT']]) {
+    for (const [nombre, tipo] of [['periodo_desde', 'DATE'], ['periodo_hasta', 'DATE'], ['cargos_leidos', 'INT'], ['marcados_mios', 'INT'], ['ignorados', 'INT'],
+      // El vencimiento y la facturación de una cartola de tarjeta de crédito y su pago (la transferencia del total o una confirmación a mano)
+      ['vencimiento', 'DATE'], ['facturacion', 'DATE'], ['total_facturado', 'DECIMAL(15,2)'], ['pago_movimiento_id', 'INT'], ['pago_fecha', 'DATE'], ['pago_origen', 'VARCHAR(12)']]) {
       if (!columnas.includes(nombre)) await connection.query(`ALTER TABLE archivos_importados ADD COLUMN ${nombre} ${tipo} NULL`);
     }
   }

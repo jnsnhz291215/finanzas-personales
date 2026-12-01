@@ -22,6 +22,7 @@ import { eliminarRegistro } from '../registros.js';
 import { resolverTipos, requiereDestino } from '../tiposMovimiento.js';
 
 import { nombreDeCompra } from '../telegram/cuotas.js';
+import { estadoDeCompra } from '../estadoCuotas.js';
 import { resumenDeudas } from '../deudas.js';
 import { obtenerDeuda, listarAbonos, registrarAbono, registrarAbonoConTransferencia, crearDeuda } from '../deudasLibres.js';
 import { listarPagosPorPartes, gruposConMiembros, resumenPago, totalesDeudas } from '../pagosPorPartes.js';
@@ -335,8 +336,15 @@ function rutasCuotas() {
       terminada: d.terminada,
       grupo_id: d.compra.grupo_id ?? null,
       fecha_inicio: d.compra.fecha_inicio ? String(d.compra.fecha_inicio).slice(0, 10) : null,
-      dia_pago: d.compra.dia_pago ?? null
+      dia_pago: d.compra.dia_pago ?? null,
+      cuenta_id: d.compra.cuenta_id ?? null
     }));
+    // El estado de cada cuota (pagada con su fecha y su movimiento de pago, facturada sin vencer, facturada impaga, futura o sin cartola)
+    for (const c of publicas) {
+      const e = await estadoDeCompra(c.id);
+      c.de_cartola = Boolean(e?.deCartola);
+      c.cuotas_detalle = (e?.cuotas ?? []).map(q => ({ numero: q.numero, estado: q.estado, fecha_cargo: q.fecha_cargo, vencimiento: q.vencimiento, pago: q.pago ?? null, anterior: q.anterior === true }));
+    }
 
     const gruposPublicos = (await gruposConMiembros(todo)).map(g => ({
       id: g.id,

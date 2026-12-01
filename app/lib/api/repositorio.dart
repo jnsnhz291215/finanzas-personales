@@ -188,22 +188,24 @@ class Repositorio {
   }
 
   // Revisión en tabla de lo que está en espera (la misma de /pendientes en Telegram)
-  Future<List<ItemEnEspera>> enEspera() async {
-    final j = await _api.get('/cargas/en-espera');
-    final lista = j['items'];
-    return lista is List ? lista.whereType<Map>().map((e) => ItemEnEspera.fromJson(Map<String, dynamic>.from(e))).toList() : <ItemEnEspera>[];
-  }
+  Future<EnEspera> enEspera() async => EnEspera.fromJson(await _api.get('/cargas/en-espera'));
 
   /// Una acción sobre varios movimientos en espera: 'aceptar' | 'descartar' | 'categoria' | 'cuenta'. Devuelve cuántos se procesaron y cuántos se omitieron.
-  Future<({int procesados, int omitidos})> accionEnEspera(String accion, List<int> ids, {int? categoriaId, int? cuentaId, bool recordar = false}) async {
+  Future<({int procesados, int omitidos, String? pagos})> accionEnEspera(String accion, List<int> ids, {int? categoriaId, int? cuentaId, bool recordar = false, bool buscarPagos = false}) async {
     final j = await _api.post('/cargas/en-espera/accion', cuerpo: {
       'accion': accion,
       'ids': ids,
       'categoria_id': ?categoriaId,
       'cuenta_id': ?cuentaId,
       if (recordar) 'recordar': true,
+      if (buscarPagos) 'buscar_pagos': true,
     });
-    return (procesados: (j['procesados'] as num?)?.toInt() ?? 0, omitidos: j['omitidos'] is List ? (j['omitidos'] as List).length : 0);
+    final pagos = j['pagos'] is Map ? (j['pagos'] as Map)['texto'] : null;
+    return (
+      procesados: (j['procesados'] as num?)?.toInt() ?? 0,
+      omitidos: j['omitidos'] is List ? (j['omitidos'] as List).length : 0,
+      pagos: pagos is String && pagos.isNotEmpty ? pagos : null,
+    );
   }
 
   // Cargas

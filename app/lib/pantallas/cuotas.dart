@@ -151,27 +151,75 @@ class _FilaCompra extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tema = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Expanded(
-            child: Text.rich(TextSpan(children: [
-              TextSpan(text: compra.nombre, style: tema.textTheme.titleSmall),
-              // Si le pusiste otro nombre, el real (el que empareja con las cartolas) va entre paréntesis
-              if (compra.tieneOtroNombre) TextSpan(text: '  (${compra.nombreReal})', style: tema.textTheme.bodySmall),
-            ])),
-          ),
-          Text(compra.terminada ? 'Terminada' : '${compra.cuotasPagadas}/${compra.totalCuotas}', style: const TextStyle(fontWeight: FontWeight.w700)),
-        ]),
-        const SizedBox(height: 6),
-        LinearProgressIndicator(value: compra.terminada ? 1 : compra.progreso, minHeight: 6, borderRadius: BorderRadius.circular(3)),
-        const SizedBox(height: 6),
-        Text(
-          'Cuota ${clp(compra.montoCuota)} · pagado ${clp(compra.pagado)}${compra.terminada ? '' : ' · se debe ${clp(compra.seDebe)}'}',
-          style: tema.textTheme.bodySmall,
+    final cabecera = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        Expanded(
+          child: Text.rich(TextSpan(children: [
+            TextSpan(text: compra.nombre, style: tema.textTheme.titleSmall),
+            // Si le pusiste otro nombre, el real (el que empareja con las cartolas) va entre paréntesis
+            if (compra.tieneOtroNombre) TextSpan(text: '  (${compra.nombreReal})', style: tema.textTheme.bodySmall),
+          ])),
         ),
+        Text(compra.terminada ? 'Terminada' : '${compra.cuotasPagadas}/${compra.totalCuotas}', style: const TextStyle(fontWeight: FontWeight.w700)),
       ]),
+      const SizedBox(height: 6),
+      LinearProgressIndicator(value: compra.terminada ? 1 : compra.progreso, minHeight: 6, borderRadius: BorderRadius.circular(3)),
+      const SizedBox(height: 6),
+      Text(
+        'Cuota ${clp(compra.montoCuota)} · pagado ${clp(compra.pagado)}${compra.terminada ? '' : ' · se debe ${clp(compra.seDebe)}'}',
+        style: tema.textTheme.bodySmall,
+      ),
+    ]);
+    // Las compras que salen de una cartola muestran el estado de cada cuota (pagada con su fecha y su movimiento, facturada, impaga o futura)
+    if (!compra.deCartola || compra.cuotasDetalle.isEmpty) {
+      return Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: cabecera);
+    }
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      childrenPadding: const EdgeInsets.only(bottom: 8),
+      title: cabecera,
+      children: [
+        Wrap(spacing: 6, runSpacing: 6, children: [for (final q in compra.cuotasDetalle) _ChipCuota(cuota: q, total: compra.totalCuotas)]),
+      ],
+    );
+  }
+}
+
+/// El estado de una cuota: pagada (con la fecha y el movimiento de pago), facturada sin vencer, facturada impaga, futura o sin cartola.
+class _ChipCuota extends StatelessWidget {
+  const _ChipCuota({required this.cuota, required this.total});
+
+  final CuotaDetalle cuota;
+  final int total;
+
+  @override
+  Widget build(BuildContext context) {
+    final tema = Theme.of(context);
+    final (icono, color) = switch (cuota.estado) {
+      'pagada' => (FontAwesomeIcons.circleCheck, colorIngreso(context)),
+      'facturada_sin_vencer' => (FontAwesomeIcons.clock, tema.colorScheme.tertiary),
+      'facturada_impaga' => (FontAwesomeIcons.circleExclamation, tema.colorScheme.error),
+      'sin_cartola' => (FontAwesomeIcons.fileCircleQuestion, tema.colorScheme.error),
+      _ => (FontAwesomeIcons.circle, tema.colorScheme.outline),
+    };
+    final detalle = StringBuffer(cuota.etiqueta);
+    if (cuota.estado == 'pagada') {
+      if (cuota.anterior) {
+        detalle.write(' antes de las cartolas cargadas');
+      } else {
+        if (cuota.pagoFecha != null) detalle.write(' el ${fechaCL(cuota.pagoFecha!)}');
+        if (cuota.pagoMovimientoId != null) detalle.write(' · movimiento #${cuota.pagoMovimientoId}');
+      }
+    } else if (cuota.vencimiento != null && cuota.estado != 'futura') {
+      detalle.write(' · su cartola vence el ${fechaCL(cuota.vencimiento!)}');
+    }
+    return Tooltip(
+      message: detalle.toString(),
+      child: Chip(
+        visualDensity: VisualDensity.compact,
+        avatar: FaIcon(icono, size: 12, color: color),
+        label: Text('${cuota.numero}/$total · ${cuota.etiqueta}${cuota.estado == 'pagada' && cuota.pagoFecha != null ? ' ${fechaCL(cuota.pagoFecha!)}' : ''}', style: tema.textTheme.labelSmall),
+      ),
     );
   }
 }

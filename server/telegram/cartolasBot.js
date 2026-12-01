@@ -937,6 +937,8 @@ export function crearCartolas(ctx) {
         hash: item.hash,
         cuentaId: cuenta.id,
         movimientos: item.movimientos,
+        vencimiento: item.vencimiento ?? null,
+        facturacion: item.facturacion ?? null,
         // Una cartola que todavía no vence está facturada, no pagada: su cuota no cuenta como pagada
         sinVencer: cartolaSinVencer({ esEstadoTarjeta: item.esEstadoTarjeta, vencimiento: item.vencimiento, facturacion: item.facturacion, movimientos: item.movimientos }, fechaHoySantiago()).sinVencer
       });
@@ -1190,6 +1192,8 @@ export function crearCartolas(ctx) {
           hash: pendiente.hash,
           cuentaId: cuenta.id,
           movimientos: pendiente.movimientos,
+          vencimiento: pendiente.vencimiento ?? null,
+          facturacion: pendiente.facturacion ?? null,
           sinVencer: cartolaSinVencer({ esEstadoTarjeta: pendiente.esEstadoTarjeta, vencimiento: pendiente.vencimiento, facturacion: pendiente.facturacion, movimientos: pendiente.movimientos }, fechaHoySantiago()).sinVencer
         });
         await editar(`Importé ${importados} movimientos en <b>${esc(cuenta.nombre)}</b>.${textoDuplicados(duplicados)}`, { chat_id: chatId, message_id: messageId });

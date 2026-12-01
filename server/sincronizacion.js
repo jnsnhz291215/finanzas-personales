@@ -142,6 +142,7 @@ export function calzarPagosDeCartola({ cartolas, transferencias, hoy, rechazados
   const calces = [];
   const problemas = [];
   const preguntas = [];
+  const yaPagadas = [];
   const usados = new Set();
 
   for (const c of preparadas) {
@@ -154,6 +155,8 @@ export function calzarPagosDeCartola({ cartolas, transferencias, hoy, rechazados
     const libres = exactos.filter((t) => !yaLigado(t));
     if (libres.length === 0 && exactos.length > 0) {
       for (const t of exactos) usados.add(t.id);
+      // El pago ya estaba ligado: igual se anota en la cartola (así sus cuotas quedan pagadas)
+      yaPagadas.push({ cartola: c, transferencia: exactos[0] });
       continue;
     }
     if (libres.length > 1) {
@@ -218,7 +221,7 @@ export function calzarPagosDeCartola({ cartolas, transferencias, hoy, rechazados
       });
     }
   }
-  return { calces, problemas, preguntas };
+  return { calces, problemas, preguntas, yaPagadas };
 }
 
 function periodoVisible(periodo) {
@@ -428,6 +431,8 @@ export async function ejecutar(id, opciones) {
     await duplicadosCruzados({ problemas, movimientos, nombreCuenta, desde, hasta, modo, cambios });
     await traspasosDelRango({ id, problemas, movimientos, nombreCuenta, desde, hasta, modo, cambios });
     await pagosDeCartola({ id, problemas, nombreCuenta, desde, hasta, modo, cambios, hoy: fechaHoySantiago() });
+    if (modo === 'aplicar') await (await import('./estadoCuotas.js')).recalcularContadores(fechaHoySantiago());
+    await cuotasImpagasDeCartolas({ problemas, nombreCuenta, hoy: fechaHoySantiago() });
     await cuotasYAbonos({ problemas, nombreCuenta, desde, hasta, modo, cambios });
     await saldos({ problemas, nombreCuenta, desde, hasta });
     await integridad({ problemas, movimientos, nombreCuenta, desde, hasta });
@@ -847,6 +852,7 @@ async function pagosDeCartola({ id, problemas, nombreCuenta, desde, hasta, modo,
         }));
         continue;
       }
+      if (modo === 'aplicar') await guardarDatosDeCartola(Number(archivo.id), { facturacion, vencimiento, total });
       const adelantada = cartolaSinVencer({ esEstadoTarjeta: true, vencimiento, facturacion, movimientos: [] }, hoy);
       cartolas.push({
         id: Number(archivo.id), cuenta_id: Number(tarjeta.id), nombre, archivo: archivo.ruta_archivo,
@@ -934,6 +940,7 @@ async function volcarPagos({ resultado, problemas, modo, cambios, id, query, tar
       estado: aplicado ? 'aplicado' : 'pendiente'
     }));
     if (!aplicado) continue;
+    await registrarPagoDeCartola({ archivoId: calce.cartola.id, movimiento: t, origen: 'auto', cambios });
     await query('UPDATE movimientos SET tipo_movimiento = ?, cuenta_destino_id = ? WHERE id = ?', ['pago_tarjeta', tarjeta.id, t.id]);
     cambios.push({
       tipo: 'pago_tarjeta', movimiento_id: t.id,
@@ -942,9 +949,93 @@ async function volcarPagos({ resultado, problemas, modo, cambios, id, query, tar
     });
     await anotarHistorial('pago_cartola', t.id, { tipo_movimiento: t.tipo_movimiento, cuenta_destino_id: t.cuenta_destino_id }, { tipo_movimiento: 'pago_tarjeta', cuenta_destino_id: Number(tarjeta.id) });
   }
+  if (!soloConfirmar && modo === 'aplicar') {
+    for (const y of resultado.yaPagadas ?? []) await registrarPagoDeCartola({ archivoId: y.cartola.id, movimiento: y.transferencia, origen: 'auto', cambios });
+  }
   for (const pregunta of preguntas) {
     if (modo !== 'aplicar') continue;
     await crearEsperaPago(pregunta, { sincronizacionId: id, cambios });
+  }
+}
+
+/** El vencimiento, la facturación y el total facturado que se leyeron de la cartola: se guardan en su fila (solo completan lo que falta o cambió) */
+async function guardarDatosDeCartola(archivoId, { facturacion, vencimiento, total }) {
+  const query = await consulta();
+  const fecha = (f) => (/^\d{4}-\d{2}-\d{2}$/.test(String(f ?? '')) ? String(f) : null);
+  await query(
+    `UPDATE archivos_importados SET vencimiento = COALESCE(?, vencimiento), facturacion = COALESCE(?, facturacion), total_facturado = COALESCE(?, total_facturado) WHERE id = ?`,
+    [fecha(vencimiento), fecha(facturacion), Number.isFinite(Number(total)) && Number(total) > 0 ? Number(total) : null, archivoId]
+  );
+}
+
+/**
+ * Anota en la cartola el movimiento que la pagó (el total): sus cuotas pasan a «pagada» con esa fecha y ese movimiento. `cambios` recibe lo necesario para
+ * deshacerlo. No hace nada si ya estaba anotado el mismo pago.
+ */
+async function registrarPagoDeCartola({ archivoId, movimiento, origen, cambios = null, sincronizacionId = null }) {
+  if (!archivoId || !movimiento?.id) return false;
+  const query = await consulta();
+  const [filas] = await query('SELECT pago_movimiento_id, pago_fecha, pago_origen FROM archivos_importados WHERE id = ?', [archivoId]);
+  if (!filas[0]) return false;
+  if (Number(filas[0].pago_movimiento_id) === Number(movimiento.id)) return false;
+  const antes = {
+    pago_movimiento_id: filas[0].pago_movimiento_id == null ? null : Number(filas[0].pago_movimiento_id),
+    pago_fecha: filas[0].pago_fecha ? String(filas[0].pago_fecha).slice(0, 10) : null,
+    pago_origen: filas[0].pago_origen ?? null
+  };
+  const fecha = String(movimiento.fecha).slice(0, 10);
+  await query('UPDATE archivos_importados SET pago_movimiento_id = ?, pago_fecha = ?, pago_origen = ? WHERE id = ?', [movimiento.id, fecha, origen, archivoId]);
+  const cambio = { tipo: 'pago_cartola_registrado', archivo_id: archivoId, antes, despues: { pago_movimiento_id: Number(movimiento.id), pago_fecha: fecha, pago_origen: origen } };
+  if (cambios) cambios.push(cambio);
+  else await anexarCambio(sincronizacionId, cambio);
+  return true;
+}
+
+/**
+ * Busca el pago de cada cartola de tarjeta de crédito entre los movimientos ya cargados (por ejemplo, al terminar de cargar la cartola de la cuenta desde donde
+ * se paga) y recalcula el contador de los pagos por partes. No hace nada si hay una sincronización en curso. Devuelve { texto, pagos, cuotasPagadas, preguntas, impagas }.
+ */
+export async function buscarPagosDeCartolasCargadas() {
+  if (sincronizacionEnCurso()) return { texto: '', pagos: 0, cuotasPagadas: 0, preguntas: 0, impagas: 0 };
+  const query = await consulta();
+  const [cuentas] = await query('SELECT id, nombre, nombre_mostrar FROM cuentas');
+  const nombreCuenta = new Map(cuentas.map((c) => [Number(c.id), c.nombre_mostrar || c.nombre]));
+  const problemas = [];
+  const cambios = [];
+  const hoy = fechaHoySantiago();
+  await pagosDeCartola({ id: null, problemas, nombreCuenta, desde: null, hasta: null, modo: 'aplicar', cambios, hoy });
+  const { recalcularContadores, cuotasImpagas } = await import('./estadoCuotas.js');
+  const recalculadas = await recalcularContadores(hoy);
+  const pagos = cambios.filter((c) => c.tipo === 'pago_cartola_registrado').length;
+  const preguntas = cambios.filter((c) => c.tipo === 'espera').length;
+  const cuotasPagadas = recalculadas.reduce((s, c) => s + Math.max(0, c.despues - c.antes), 0);
+  const impagas = (await cuotasImpagas(hoy)).length;
+  const partes = [];
+  if (pagos) partes.push(`Encontré el pago de ${pagos} ${pagos === 1 ? 'cartola' : 'cartolas'}${cuotasPagadas ? ` y ${cuotasPagadas} ${cuotasPagadas === 1 ? 'cuota quedó pagada' : 'cuotas quedaron pagadas'}` : ''}.`);
+  if (preguntas) partes.push(`${preguntas} ${preguntas === 1 ? 'pago queda' : 'pagos quedan'} por confirmar en /pendientes.`);
+  if (impagas) partes.push(`Quedan ${impagas} ${impagas === 1 ? 'cuota facturada e impaga' : 'cuotas facturadas e impagas'} (su cartola ya venció sin un pago registrado).`);
+  return { texto: partes.join(' '), pagos, cuotasPagadas, preguntas, impagas };
+}
+
+/** Las cuotas facturadas cuya cartola ya venció y no tiene pago: una observación por cartola, con sus compras */
+async function cuotasImpagasDeCartolas({ problemas, nombreCuenta, hoy }) {
+  const { cuotasImpagas } = await import('./estadoCuotas.js');
+  const grupos = new Map();
+  for (const q of await cuotasImpagas(hoy)) {
+    const clave = `${q.cuenta_id}|${q.vencimiento ?? q.fecha_cargo?.slice(0, 7)}`;
+    const g = grupos.get(clave) ?? { cuenta_id: q.cuenta_id, vencimiento: q.vencimiento, fecha_cargo: q.fecha_cargo, compras: [] };
+    g.compras.push(`${q.nombre} ${q.numero}/${q.total}`);
+    grupos.set(clave, g);
+  }
+  for (const g of grupos.values()) {
+    const cuenta = nombreCuenta.get(g.cuenta_id) ?? 'tarjeta';
+    const lista = g.compras.length > 4 ? `${g.compras.slice(0, 4).join(', ')} y ${g.compras.length - 4} más` : g.compras.join(', ');
+    problemas.push(problemaBase({
+      tipo: 'cuota_impaga', cuenta, cuenta_id: g.cuenta_id, fecha: g.vencimiento ?? g.fecha_cargo,
+      mensaje: `La cartola de ${cuenta}${g.vencimiento ? ` que venció el ${fechaCL(g.vencimiento)}` : ''} no tiene un pago registrado: ${g.compras.length === 1 ? 'su cuota queda' : `sus ${g.compras.length} cuotas quedan`} facturada${g.compras.length === 1 ? '' : 's'} e impaga${g.compras.length === 1 ? '' : 's'} (${lista}).`,
+      que_no_cuadra: 'Cartola vencida sin el pago del total', por_que: 'No encontré una transferencia por el total facturado ni la confirmaste',
+      accion_sugerida: 'Cargar la cartola de la cuenta desde donde se pagó, o confirmar el pago en /pendientes'
+    }));
   }
 }
 
@@ -1045,6 +1136,10 @@ export async function confirmarPagoCartola(esperaId, movimientoId) {
   };
   await anotarHistorial('pago_cartola', candidato.id, cambio.antes, cambio.despues);
   await anexarCambio(espera.datos.sincronizacion_id, cambio);
+  if (espera.datos.cartola_id) {
+    await registrarPagoDeCartola({ archivoId: Number(espera.datos.cartola_id), movimiento: { id: candidato.id, fecha: candidato.fecha }, origen: 'manual', sincronizacionId: espera.datos.sincronizacion_id });
+    try { (await import('./estadoCuotas.js')).recalcularContadores?.(); } catch { /* el contador se recalcula en la próxima corrida */ }
+  }
   const otros = (espera.datos.candidatos ?? []).filter((c) => Number(c.id) !== Number(candidato.id));
   if (otros.length > 0) await guardarRechazos(otros, espera.datos.cartola_id, espera.datos.sincronizacion_id);
   return { ok: true, movimientoId: candidato.id };
@@ -1500,6 +1595,8 @@ export async function deshacerSincronizacion(id) {
       if (c.compras?.length) await query(`DELETE FROM compras_cuotas WHERE id IN (${c.compras.map(() => '?').join(', ')})`, c.compras);
     } else if (c.tipo === 'pago_tarjeta') {
       await query('UPDATE movimientos SET tipo_movimiento = ?, cuenta_destino_id = ? WHERE id = ?', [c.antes.tipo_movimiento, c.antes.cuenta_destino_id, c.movimiento_id]);
+    } else if (c.tipo === 'pago_cartola_registrado') {
+      await query('UPDATE archivos_importados SET pago_movimiento_id = ?, pago_fecha = ?, pago_origen = ? WHERE id = ?', [c.antes.pago_movimiento_id, c.antes.pago_fecha, c.antes.pago_origen, c.archivo_id]);
     } else if (c.tipo === 'rechazo_pago') {
       await query(`DELETE FROM calces_rechazados WHERE salida_id = ? AND entrada_id = ? AND motivo = 'pago_cartola'`, [c.salida_id, c.entrada_id]);
     } else if (c.tipo === 'postergar_cartola') {
@@ -1513,5 +1610,6 @@ export async function deshacerSincronizacion(id) {
     }
   }
   await query(`UPDATE sincronizaciones SET estado = 'deshecha' WHERE id = ?`, [id]);
+  await (await import('./estadoCuotas.js')).recalcularContadores();
   return obtenerSincronizacion(id);
 }
